@@ -5,6 +5,14 @@
 import { registerTab } from '../tabRegistry';
 import { Folder, CheckSquare, Timer, CalendarRange, ClipboardCheck } from 'lucide-vue-next';
 
+// Roles that decide on other people's hours (REVIEWER_ROLES in timesheet_approval.py).
+const TIMESHEET_REVIEWER_ROLES = [
+	'Project Manager',
+	'Projects Manager',
+	'Timesheet Manager',
+	'System Manager',
+];
+
 /**
  * Register all core tabs
  */
@@ -72,12 +80,8 @@ export function registerCoreTabs() {
 		bg: 'bg-orange-50',
 		component: () => import('../pages/TimesheetApproval.vue'),
 		order: 40,
+		// frappe.user_roles is set by www/project-hub.html; the page has no frappe.user.has_role.
 		isVisible: () =>
-			window.frappe?.user?.has_role?.([
-				'Project Manager',
-				'Projects Manager',
-				'Timesheet Manager',
-				'System Manager',
-			]),
+			TIMESHEET_REVIEWER_ROLES.some((role) => window.frappe?.user_roles?.includes(role)),
 	});
 }
