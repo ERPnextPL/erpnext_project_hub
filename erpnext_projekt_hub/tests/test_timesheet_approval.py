@@ -754,6 +754,18 @@ class TestTimesheetApproval(FrappeTestCase):
 		state, sent_on = frappe.db.get_value("Timesheet", moved, ["workflow_state", "approval_requested_on"])
 		self.assertEqual((state, sent_on), (approval.PENDING, source.approval_requested_on))
 
+	def test_the_approver_who_split_the_hours_can_still_decide_on_them(self):
+		act(EMPLOYEE, self.timesheet, approval.SEND_FOR_APPROVAL)
+		frappe.set_user(APPROVER)
+		source = frappe.get_doc("Timesheet", self.timesheet)
+		# created by the approver, as when splitting
+		moved = self.log_hours("2026-10-21 08:00:00", "2026-10-21 10:00:00")["timesheet_name"]
+
+		approval.keep_as_sent(moved, source)
+		approval.approve_timesheet(moved)
+
+		self.assertEqual(frappe.db.get_value("Timesheet", moved, "docstatus"), 1)
+
 	def test_only_sent_hours_are_kept_as_sent(self):
 		moved = self.draft_for_the_employee("2026-10-20 08:00:00", "2026-10-20 10:00:00")
 		frappe.set_user(APPROVER)

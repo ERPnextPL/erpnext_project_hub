@@ -602,7 +602,14 @@ def keep_as_sent(timesheet: str, source) -> None:
 	frappe.db.set_value(
 		DOCTYPE,
 		doc.name,
-		{STATE_FIELD: PENDING, "approval_requested_on": source.approval_requested_on},
+		{
+			STATE_FIELD: PENDING,
+			"approval_requested_on": source.approval_requested_on,
+			# still the employee's hours: whoever split them off must not count as their
+			# author, or could not decide on them
+			"owner": source.owner,
+			"user": source.get("user"),
+		},
 		update_modified=False,
 	)
 
