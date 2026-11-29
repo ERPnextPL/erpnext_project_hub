@@ -74,7 +74,7 @@ export function registerCoreTabs() {
 		key: 'timesheet-approval',
 		routeName: 'TimesheetApproval',
 		path: '/project-hub/timesheet-approval',
-		labelKey: 'Time Approval',
+		labelKey: 'Approve Hours',
 		icon: ClipboardCheck,
 		color: 'text-orange-600',
 		bg: 'bg-orange-50',

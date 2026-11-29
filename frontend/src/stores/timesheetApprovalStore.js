@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
+import { translate } from "../utils/translation";
 
 function getCsrfToken() {
 	if (window.frappe && window.frappe.csrf_token && window.frappe.csrf_token !== "None") {
@@ -24,7 +25,7 @@ async function apiCall(method, params = {}) {
 	});
 	const data = await response.json();
 	if (!response.ok) {
-		const error = data.exception || data._server_messages || "API Error";
+		const error = data.exception || data._server_messages || translate("API Error");
 		if (window.frappe) frappe.show_alert({ message: error, indicator: "red" });
 		throw new Error(error);
 	}
@@ -51,7 +52,7 @@ export const useTimesheetApprovalStore = defineStore("timesheetApproval", () => 
 			total.value = data?.total || 0;
 			totalHours.value = data?.total_hours || 0;
 		} catch (err) {
-			error.value = err.message || "Failed to load approval queue";
+			error.value = err.message || translate("Failed to load approval queue");
 		} finally {
 			loading.value = false;
 		}

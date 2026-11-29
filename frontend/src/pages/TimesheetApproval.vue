@@ -26,7 +26,9 @@ const rejectReason = ref("");
 const rejectTargets = ref([]);
 const actionLoading = ref(false);
 
-const locale = computed(() => window.frappe?.boot?.lang || navigator.language || "en-US");
+const locale = computed(
+	() => window.frappe?.boot?.lang || window.lang || navigator.language || "en-US"
+);
 const numberFormatter = computed(
 	() => new Intl.NumberFormat(locale.value, { maximumFractionDigits: 2 })
 );
@@ -104,7 +106,10 @@ async function approve(names) {
 		const item = store.items.find((entry) => entry.name === name);
 		return sum + (Number(item?.total_hours) || 0);
 	}, 0);
-	const question = translate("Approve {0} timesheets ({1} h)?", [names.length, formatHours(hours)]);
+	const question =
+		names.length === 1
+			? translate("Approve this timesheet ({0} h)?", [formatHours(hours)])
+			: translate("Approve {0} timesheets ({1} h)?", [names.length, formatHours(hours)]);
 	if (!confirm(question)) return;
 
 	actionLoading.value = true;
@@ -155,7 +160,7 @@ onMounted(() => store.fetchQueue());
 						<ClipboardCheck class="h-5 w-5" />
 					</div>
 					<div class="min-w-0">
-						<h1 class="truncate text-lg font-semibold text-slate-900">{{ translate("Time approval") }}</h1>
+						<h1 class="truncate text-lg font-semibold text-slate-900">{{ translate("Approve Hours") }}</h1>
 						<p class="truncate text-xs text-slate-500 max-sm:hidden">{{ translate("Review your project's pending hours") }}</p>
 					</div>
 				</div>
@@ -179,17 +184,17 @@ onMounted(() => store.fetchQueue());
 				<div class="rounded-2xl border border-orange-200 bg-orange-50 p-4">
 					<p class="text-xs font-semibold uppercase tracking-wide text-orange-700">{{ translate("To review") }}</p>
 					<p class="mt-1 text-3xl font-bold text-orange-950">{{ store.total }}</p>
-					<p class="text-xs text-orange-700">{{ translate("timesheets") }}</p>
+					<p class="text-xs text-orange-700">{{ translate("Number of timesheets") }}</p>
 				</div>
 				<div class="rounded-2xl border border-blue-200 bg-blue-50 p-4">
 					<p class="text-xs font-semibold uppercase tracking-wide text-blue-700">{{ translate("Hours waiting") }}</p>
 					<p class="mt-1 text-3xl font-bold text-blue-950">{{ formatHours(store.totalHours) }}</p>
-					<p class="text-xs text-blue-700">{{ translate("hours") }}</p>
+					<p class="text-xs text-blue-700">{{ translate("hours in total") }}</p>
 				</div>
 				<div class="rounded-2xl border border-slate-200 bg-white p-4">
-					<p class="text-xs font-semibold uppercase tracking-wide text-slate-500">{{ translate("Selected") }}</p>
+					<p class="text-xs font-semibold uppercase tracking-wide text-slate-500">{{ translate("Selected timesheets") }}</p>
 					<p class="mt-1 text-3xl font-bold text-slate-900">{{ selectedNames.length }}</p>
-					<p class="text-xs text-slate-500">{{ translate("timesheets") }}</p>
+					<p class="text-xs text-slate-500">{{ translate("Number of timesheets") }}</p>
 				</div>
 			</div>
 
@@ -218,7 +223,7 @@ onMounted(() => store.fetchQueue());
 				</div>
 				<div class="mt-3 flex flex-wrap gap-2">
 					<button type="button" class="hub-button-primary" @click="refresh">{{ translate("Apply filters") }}</button>
-					<button type="button" class="hub-button-secondary" @click="resetFilters">{{ translate("Reset") }}</button>
+					<button type="button" class="hub-button-secondary" @click="resetFilters">{{ translate("Reset filters") }}</button>
 				</div>
 			</section>
 
@@ -252,8 +257,8 @@ onMounted(() => store.fetchQueue());
 								<th class="px-3 py-3">{{ translate("Employee") }}</th>
 								<th class="px-3 py-3">{{ translate("Period") }}</th>
 								<th class="px-3 py-3">{{ translate("Hours") }}</th>
-								<th class="px-3 py-3">{{ translate("Entries") }}</th>
-								<th class="px-3 py-3">{{ translate("Sent") }}</th>
+								<th class="px-3 py-3">{{ translate("Time entries") }}</th>
+								<th class="px-3 py-3">{{ translate("Sent on") }}</th>
 								<th class="w-12 px-3 py-3"></th>
 							</tr>
 						</thead>
@@ -273,7 +278,7 @@ onMounted(() => store.fetchQueue());
 				<div class="divide-y divide-slate-100 md:hidden">
 					<button v-for="item in group.items" :key="item.name" type="button" class="flex w-full items-center gap-3 p-4 text-left hover:bg-orange-50/50" @click="openDetails(item)">
 						<input type="checkbox" :checked="selectedNames.includes(item.name)" @click.stop @change="toggleSelected(item.name)" />
-						<div class="min-w-0 flex-1"><p class="truncate font-medium text-slate-800">{{ item.employee_name || item.employee }}</p><p class="mt-1 text-xs text-slate-500">{{ formatPeriod(item) }} · {{ item.entries.length }} {{ translate("entries") }}</p></div>
+						<div class="min-w-0 flex-1"><p class="truncate font-medium text-slate-800">{{ item.employee_name || item.employee }}</p><p class="mt-1 text-xs text-slate-500">{{ formatPeriod(item) }} · {{ translate("Entries: {0}", [item.entries.length]) }}</p></div>
 						<div class="text-right"><p class="font-semibold text-slate-900">{{ formatHours(item.total_hours) }} h</p><p class="text-xs text-slate-500">{{ formatDateTime(item.approval_requested_on) }}</p></div>
 						<ChevronRight class="h-4 w-4 shrink-0 text-slate-400" />
 					</button>
@@ -281,7 +286,7 @@ onMounted(() => store.fetchQueue());
 			</section>
 
 			<div v-if="selectedNames.length" class="sticky bottom-4 z-10 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white/95 p-3 shadow-xl backdrop-blur">
-				<span class="text-sm font-medium text-slate-700">{{ selectedNames.length }} {{ translate("selected") }}</span>
+				<span class="text-sm font-medium text-slate-700">{{ translate("Selected: {0}", [selectedNames.length]) }}</span>
 				<div class="flex gap-2"><button type="button" class="hub-button-secondary" :disabled="actionLoading" @click="openRejectDialog(selectedNames)">{{ translate("Reject") }}</button><button type="button" class="hub-button-primary" :disabled="actionLoading" @click="approve(selectedNames)">{{ translate("Approve selected") }}</button></div>
 			</div>
 		</main>
@@ -289,7 +294,7 @@ onMounted(() => store.fetchQueue());
 		<div v-if="selectedItem" class="fixed inset-0 z-30 bg-slate-900/30" @click="closeDetails">
 			<aside class="absolute right-0 top-0 flex h-full w-full max-w-xl flex-col bg-white shadow-2xl" @click.stop>
 				<div class="flex items-start justify-between border-b border-slate-200 p-5"><div><p class="text-xs font-semibold uppercase tracking-wide text-orange-600">{{ translate("Pending approval") }}</p><h2 class="mt-1 text-lg font-semibold text-slate-900">{{ selectedItem.employee_name || selectedItem.employee }}</h2><p class="mt-1 text-sm text-slate-500">{{ projectNames(selectedItem) }} · {{ formatPeriod(selectedItem) }}</p></div><button type="button" class="rounded-lg p-2 text-slate-500 hover:bg-slate-100" @click="closeDetails"><X class="h-5 w-5" /></button></div>
-				<div class="flex-1 space-y-5 overflow-y-auto p-5"><div class="grid grid-cols-2 gap-3"><div class="rounded-xl bg-slate-50 p-3"><p class="text-xs text-slate-500">{{ translate("Total hours") }}</p><p class="mt-1 text-2xl font-bold text-slate-900">{{ formatHours(selectedItem.total_hours) }} h</p></div><div class="rounded-xl bg-slate-50 p-3"><p class="text-xs text-slate-500">{{ translate("Sent") }}</p><p class="mt-1 text-sm font-semibold text-slate-900">{{ formatDateTime(selectedItem.approval_requested_on) }}</p></div></div><div class="space-y-3"><h3 class="text-sm font-semibold text-slate-800">{{ translate("Time entries") }}</h3><div v-for="entry in selectedItem.entries" :key="entry.name" class="rounded-xl border border-slate-200 p-3"><div class="flex items-start justify-between gap-3"><div class="min-w-0"><p class="font-medium text-slate-800">{{ entry.task_subject || translate("No task") }}</p><p class="mt-1 text-xs text-slate-500">{{ entry.project_name || translate("No project") }} · {{ entry.activity_type || translate("No activity") }}</p></div><span class="shrink-0 font-semibold text-slate-900">{{ formatHours(entry.hours) }} h</span></div><p class="mt-2 text-xs text-slate-500">{{ formatDateTime(entry.from_time) }} – {{ formatDateTime(entry.to_time) }}</p><p v-if="entry.description" class="mt-2 whitespace-pre-wrap text-sm text-slate-700">{{ entry.description }}</p></div></div></div>
+				<div class="flex-1 space-y-5 overflow-y-auto p-5"><div class="grid grid-cols-2 gap-3"><div class="rounded-xl bg-slate-50 p-3"><p class="text-xs text-slate-500">{{ translate("Total hours") }}</p><p class="mt-1 text-2xl font-bold text-slate-900">{{ formatHours(selectedItem.total_hours) }} h</p></div><div class="rounded-xl bg-slate-50 p-3"><p class="text-xs text-slate-500">{{ translate("Sent on") }}</p><p class="mt-1 text-sm font-semibold text-slate-900">{{ formatDateTime(selectedItem.approval_requested_on) }}</p></div></div><div class="space-y-3"><h3 class="text-sm font-semibold text-slate-800">{{ translate("Time entries") }}</h3><div v-for="entry in selectedItem.entries" :key="entry.name" class="rounded-xl border border-slate-200 p-3"><div class="flex items-start justify-between gap-3"><div class="min-w-0"><p class="font-medium text-slate-800">{{ entry.task_subject || translate("No task") }}</p><p class="mt-1 text-xs text-slate-500">{{ entry.project_name || translate("No project") }} · {{ entry.activity_type || translate("No activity") }}</p></div><span class="shrink-0 font-semibold text-slate-900">{{ formatHours(entry.hours) }} h</span></div><p class="mt-2 text-xs text-slate-500">{{ formatDateTime(entry.from_time) }} – {{ formatDateTime(entry.to_time) }}</p><p v-if="entry.description" class="mt-2 whitespace-pre-wrap text-sm text-slate-700">{{ entry.description }}</p></div></div></div>
 				<div class="flex gap-2 border-t border-slate-200 p-5"><button type="button" class="hub-button-secondary flex-1" :disabled="actionLoading" @click="openRejectDialog([selectedItem.name])">{{ translate("Reject") }}</button><button type="button" class="hub-button-primary flex-1" :disabled="actionLoading" @click="approve([selectedItem.name])">{{ translate("Approve") }}</button></div>
 			</aside>
 		</div>
