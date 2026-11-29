@@ -1030,6 +1030,7 @@ def get_project_tasks(
 			customer_primary_contact = cdata.get("customer_primary_contact")
 
 	customer_contact = _get_customer_contact(customer_primary_contact)
+	project_manager = project_doc.get("project_manager")
 
 	task_counts = frappe.db.sql(
 		"""
@@ -1057,6 +1058,9 @@ def get_project_tasks(
 			"customer_name": customer_name,
 			"customer_image": customer_image,
 			**customer_contact,
+			"project_manager": project_manager,
+			# get_fullname() of an empty value is the signed-in user
+			"project_manager_name": frappe.utils.get_fullname(project_manager) if project_manager else None,
 			"documentation_url": getattr(project_doc, "documentation_url", None),
 			"notes": getattr(project_doc, "notes", None),
 			"total_hours": total_hours[0].get("total_hours", 0) if total_hours else 0,
