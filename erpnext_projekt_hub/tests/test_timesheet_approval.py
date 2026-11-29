@@ -322,6 +322,125 @@ class TestTimesheetApproval(FrappeTestCase):
 			[first["timelog_name"]],
 		)
 
+	# Approval queue
+	# --------------
+
+	def second_project_timesheet(self):
+		"""Another waiting timesheet of the employee, on a second project of the same manager."""
+		frappe.set_user("Administrator")
+		project = frappe.new_doc("Project")
+		project.project_name = f"_Test Approval {frappe.generate_hash(length=6)}"
+		project.company = frappe.db.get_value("Company", {}, "name")
+		project.project_manager = APPROVER
+		project.insert()
+		task = frappe.get_doc(
+			{"doctype": "Task", "subject": "_Test Second", "project": project.name}
+		).insert()
+		frappe.set_user(EMPLOYEE)
+		name = create_timelog(
+			task=task.name,
+			hours=1,
+			activity_type="_Test Approval",
+			description="Second",
+			from_time="2026-10-12 08:00:00",
+			to_time="2026-10-12 09:00:00",
+		)["timesheet_name"]
+		act(EMPLOYEE, name, approval.SEND_FOR_APPROVAL)
+		return project.name, name
+
+	def test_queue_filters_keep_every_option(self):
+		act(EMPLOYEE, self.timesheet, approval.SEND_FOR_APPROVAL)
+		other_project, other = self.second_project_timesheet()
+		frappe.set_user(APPROVER)
+
+		queue = get_timesheets_to_approve(project=self.task.project)
+
+		self.assertEqual([item["name"] for item in queue["items"]], [self.timesheet])
+		self.assertEqual(queue["total"], 1)
+		self.assertTrue(
+			{self.task.project, other_project} <= {option["name"] for option in queue["projects"]}
+		)
+		by_search = get_timesheets_to_approve(search="_test second")
+		self.assertEqual([item["name"] for item in by_search["items"]], [other])
+		by_date = get_timesheets_to_approve(start_date="2026-10-10", end_date="2026-10-13")
+		self.assertEqual([item["name"] for item in by_date["items"]], [other])
+
+	def test_queue_counts_everything_beyond_the_page(self):
+		act(EMPLOYEE, self.timesheet, approval.SEND_FOR_APPROVAL)
+		self.second_project_timesheet()
+		frappe.set_user(APPROVER)
+
+		queue = get_timesheets_to_approve(limit=1)
+
+		self.assertEqual(len(queue["items"]), 1)
+		self.assertEqual(queue["total"], 2)
+		self.assertEqual(queue["total_hours"], 3)
+		self.assertTrue(queue["has_more"])
+
+	def test_queue_is_not_emptied_by_newer_hours_of_others(self):
+		act(EMPLOYEE, self.timesheet, approval.SEND_FOR_APPROVAL)
+		# newer, and not the approver's to decide: their own
+		self.log_own_hours(APPROVER)
+		frappe.set_user(APPROVER)
+
+		queue = get_timesheets_to_approve(limit=1)
+
+		self.assertEqual([item["name"] for item in queue["items"]], [self.timesheet])
+		self.assertFalse(queue["has_more"])
+
+	# Desk
+	# ----
+
+	def desk_actions(self, user, name=None):
+		frappe.set_user(user)
+		doc = frappe.get_doc("Timesheet", name or self.timesheet)
+		method = frappe.get_hooks("override_whitelisted_methods")["frappe.model.workflow.get_transitions"][-1]
+		actions = {transition["action"] for transition in frappe.get_attr(method)(doc.as_json())}
+		doc.run_method("onload")
+		return actions, doc.get_onload("may_decide_on_hours")
+
+	def test_desk_offers_a_decision_only_to_those_who_may_take_it(self):
+		act(EMPLOYEE, self.timesheet, approval.SEND_FOR_APPROVAL)
+		decisions = {approval.APPROVE, approval.REJECT}
+
+		for user in (APPROVER, MANAGER, SYSADMIN):
+			actions, may_decide = self.desk_actions(user)
+			self.assertTrue(decisions <= actions, user)
+			self.assertTrue(may_decide, user)
+
+		actions, may_decide = self.desk_actions(PROJECT_MANAGER)
+		self.assertFalse(decisions & actions)
+		self.assertFalse(may_decide)
+
+		actions, may_decide = self.desk_actions(EMPLOYEE)
+		self.assertEqual(actions, {approval.WITHDRAW})
+		self.assertFalse(may_decide)
+
+	def test_desk_offers_no_decision_on_own_hours(self):
+		own = self.log_own_hours(MANAGER)
+
+		actions, may_decide = self.desk_actions(MANAGER, own)
+
+		self.assertFalse({approval.APPROVE, approval.REJECT} & actions)
+		self.assertIn(approval.WITHDRAW, actions)
+		self.assertFalse(may_decide)
+
+	@patch(HAS_EMAIL_ACCOUNT, return_value=True)
+	def test_a_db_set_during_submit_does_not_notify_twice(self, _has_email_account):
+		act(EMPLOYEE, self.timesheet, approval.SEND_FOR_APPROVAL)
+		controller = type(frappe.get_doc("Timesheet", self.timesheet))
+		on_submit = controller.on_submit
+
+		def on_submit_with_db_set(doc):
+			on_submit(doc)
+			# what another app's on_submit may do; db_set runs on_change again
+			doc.db_set("note", "Reviewed", update_modified=False)
+
+		with patch.object(controller, "on_submit", on_submit_with_db_set), patch(SENDMAIL) as sendmail:
+			act(APPROVER, self.timesheet, approval.APPROVE)
+
+		self.assertEqual(recipients_of(sendmail), [EMPLOYEE])
+
 	def test_cannot_send_someone_elses_timesheet(self):
 		frappe.set_user(APPROVER)
 		result = send_timesheets_for_approval([self.timesheet])

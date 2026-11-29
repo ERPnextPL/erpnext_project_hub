@@ -41,7 +41,11 @@
 		// Timesheet.user is the employee's user (ERPNext keeps it set), else the creator.
 		const is_author = user === (doc.user || doc.owner);
 		const is_own = is_author || user === doc.owner;
-		const reviews_this = is_admin || (frappe.user.has_role(APPROVER_ROLES) && !is_own);
+		// The server knows whether this user is an approver of these hours; the roles
+		// decide only while the form has not been loaded from it again.
+		const reviews_this =
+			doc.__onload?.may_decide_on_hours ??
+			(is_admin || (frappe.user.has_role(APPROVER_ROLES) && !is_own));
 
 		if (doc.workflow_state === DRAFT) {
 			frm.set_intro(

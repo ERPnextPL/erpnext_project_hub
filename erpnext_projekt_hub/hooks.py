@@ -174,6 +174,7 @@ doc_events = {
 	},
 	# Approval workflow: edit lock while waiting, submit/cancel only through it, notifications.
 	"Timesheet": {
+		"onload": "erpnext_projekt_hub.timesheet_approval.onload",
 		"validate": "erpnext_projekt_hub.timesheet_approval.validate",
 		"before_submit": "erpnext_projekt_hub.timesheet_approval.before_submit",
 		"before_cancel": "erpnext_projekt_hub.timesheet_approval.before_cancel",
@@ -216,9 +217,10 @@ before_tests = "erpnext_projekt_hub.install.before_tests"
 # Overriding Methods
 # ------------------------------
 #
-# override_whitelisted_methods = {
-# 	"frappe.desk.doctype.event.event.get_events": "erpnext_projekt_hub.event.get_events"
-# }
+override_whitelisted_methods = {
+	# The desk's Actions menu: no Approve / Reject on timesheets the user may not decide on.
+	"frappe.model.workflow.get_transitions": "erpnext_projekt_hub.timesheet_approval.get_workflow_transitions",
+}
 #
 # each overriding function accepts a `data` argument;
 # generated from the base implementation of the doctype dashboard,

@@ -7,7 +7,7 @@ from math import isfinite
 
 import frappe
 from frappe import _
-from frappe.utils import cint, cstr, flt, today
+from frappe.utils import cint, cstr, flt, getdate, today
 
 from erpnext_projekt_hub import request_queue, timesheet_approval
 from erpnext_projekt_hub.access import (
@@ -2126,7 +2126,12 @@ def get_timesheets_to_approve(
 	search: str | None = None,
 	limit: int | str = 200,
 ):
-	"""Return the current user's pending timesheets, grouped for approval UX."""
+	"""Return the pending timesheets the current user may decide on.
+
+	``projects`` and ``employees`` are the filter options of the whole queue. The
+	filters then narrow it; ``total`` and ``total_hours`` count every match, ``items``
+	holds at most ``limit`` of them.
+	"""
 	require_project_hub_access()
 	if not timesheet_approval.can_review():
 		return {"items": [], "total": 0, "total_hours": 0, "projects": [], "employees": []}
@@ -2136,104 +2141,100 @@ def get_timesheets_to_approve(
 	except (TypeError, ValueError):
 		page_length = 200
 
-	filters = [["workflow_state", "=", timesheet_approval.PENDING], ["docstatus", "=", 0]]
-	if employee:
-		filters.append(["employee", "=", employee])
-	if start_date:
-		filters.append(["end_date", ">=", start_date])
-	if end_date:
-		filters.append(["start_date", "<=", end_date])
-
-	timesheets = frappe.get_list(
+	# Every pending timesheet: who may review one is only known per document, so
+	# paging before that check would hide older hours behind those of others.
+	names = frappe.get_list(
 		"Timesheet",
-		filters=filters,
-		fields=[
-			"name",
-			"employee",
-			"employee_name",
-			"start_date",
-			"end_date",
-			"total_hours",
-			"approval_requested_on",
-			"parent_project",
-			"creation",
-		],
+		filters=[["workflow_state", "=", timesheet_approval.PENDING], ["docstatus", "=", 0]],
+		pluck="name",
 		order_by="approval_requested_on desc, modified desc",
-		page_length=page_length,
+		limit_page_length=0,
 	)
+	labels = {}
+	queue = []
+	for name in names:
+		doc = frappe.get_doc("Timesheet", name)
+		if timesheet_approval.may_decide(doc):
+			queue.append(_approval_queue_item(doc, labels))
 
-	items = []
-	needle = cstr(search).strip().lower() if search else ""
-	for row in timesheets:
-		doc = frappe.get_doc("Timesheet", row.name)
-		if not timesheet_approval.can_review_timesheet(doc):
-			continue
+	needle = cstr(search).strip().lower()
+	items = [
+		item
+		for item in queue
+		if (not project or project in {option["name"] for option in item["projects"]})
+		and (not employee or item["employee"] == employee)
+		and (not start_date or getdate(item["end_date"]) >= getdate(start_date))
+		and (not end_date or getdate(item["start_date"]) <= getdate(end_date))
+		and (not needle or needle in item["search_text"])
+	]
 
-		projects = []
-		entries = []
-		search_parts = [doc.name, doc.employee_name, doc.employee, doc.parent_project]
-		for time_log in doc.time_logs:
-			project_name = time_log.project or doc.parent_project
-			project_label = (
-				frappe.db.get_value("Project", project_name, "project_name") if project_name else None
-			)
-			task_subject = frappe.db.get_value("Task", time_log.task, "subject") if time_log.task else None
-			if project_name and project_name not in {item["name"] for item in projects}:
-				projects.append({"name": project_name, "label": project_label or project_name})
-			search_parts.extend(
-				[project_name, project_label, time_log.task, task_subject, time_log.description]
-			)
-			entries.append(
-				{
-					"name": time_log.name,
-					"task": time_log.task,
-					"task_subject": task_subject or time_log.task,
-					"project": project_name,
-					"project_name": project_label or project_name,
-					"activity_type": time_log.activity_type,
-					"hours": time_log.hours,
-					"from_time": time_log.from_time,
-					"to_time": time_log.to_time,
-					"description": time_log.description,
-					"is_billable": time_log.is_billable,
-				}
-			)
-
-		if project and project not in {item["name"] for item in projects}:
-			continue
-		if needle and needle not in " ".join(cstr(part) for part in search_parts if part).lower():
-			continue
-
-		employee_name = doc.employee_name or frappe.utils.get_fullname(
-			timesheet_approval.get_employee_user(doc)
-		)
-		items.append(
-			{
-				"name": doc.name,
-				"employee": doc.employee,
-				"employee_name": employee_name,
-				"start_date": doc.start_date,
-				"end_date": doc.end_date,
-				"total_hours": doc.total_hours,
-				"approval_requested_on": doc.approval_requested_on,
-				"projects": projects,
-				"entries": entries,
-			}
-		)
-
-	project_options = {project["name"]: project for item in items for project in item["projects"]}
+	project_options = {option["name"]: option for item in queue for option in item["projects"]}
 	employee_options = {
 		item["employee"]: {"name": item["employee"], "label": item["employee_name"] or item["employee"]}
-		for item in items
+		for item in queue
 		if item["employee"]
 	}
+	for item in queue:
+		del item["search_text"]
+
 	return {
-		"items": items,
+		"items": items[:page_length],
 		"total": len(items),
 		"total_hours": sum(flt(item["total_hours"]) for item in items),
 		"projects": list(project_options.values()),
 		"employees": list(employee_options.values()),
-		"has_more": len(timesheets) == page_length,
+		"has_more": len(items) > page_length,
+	}
+
+
+def _approval_queue_item(doc, labels: dict) -> dict:
+	"""A timesheet as the approval page shows it. ``labels`` caches project and task titles."""
+
+	def label(doctype, name, fieldname):
+		if not name:
+			return None
+		if (doctype, name) not in labels:
+			labels[doctype, name] = frappe.db.get_value(doctype, name, fieldname)
+		return labels[doctype, name]
+
+	projects = {}
+	entries = []
+	search_parts = [doc.name, doc.employee_name, doc.employee, doc.parent_project]
+	for time_log in doc.time_logs:
+		project_name = time_log.project or doc.parent_project
+		project_label = label("Project", project_name, "project_name")
+		task_subject = label("Task", time_log.task, "subject")
+		if project_name:
+			projects[project_name] = {"name": project_name, "label": project_label or project_name}
+		search_parts.extend([project_name, project_label, time_log.task, task_subject, time_log.description])
+		entries.append(
+			{
+				"name": time_log.name,
+				"task": time_log.task,
+				"task_subject": task_subject or time_log.task,
+				"project": project_name,
+				"project_name": project_label or project_name,
+				"activity_type": time_log.activity_type,
+				"hours": time_log.hours,
+				"from_time": time_log.from_time,
+				"to_time": time_log.to_time,
+				"description": time_log.description,
+				"is_billable": time_log.is_billable,
+			}
+		)
+
+	employee_name = doc.employee_name or frappe.utils.get_fullname(timesheet_approval.get_employee_user(doc))
+	return {
+		"name": doc.name,
+		"employee": doc.employee,
+		"employee_name": employee_name,
+		"start_date": doc.start_date,
+		"end_date": doc.end_date,
+		"total_hours": doc.total_hours,
+		"approval_requested_on": doc.approval_requested_on,
+		"projects": list(projects.values()),
+		"entries": entries,
+		"search_text": " ".join(cstr(part) for part in search_parts if part).lower(),
 	}
 
 

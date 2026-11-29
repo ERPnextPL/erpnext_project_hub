@@ -477,11 +477,46 @@ def on_change(doc, method=None):
 		return
 
 	state = doc.get(STATE_FIELD)
+	# db_set runs on_change too, so another app calling it during this save (e.g. in
+	# on_submit) must not repeat the comment and the notification.
+	if doc.flags.announced_approval_state == state:
+		return
+	doc.flags.announced_approval_state = state
+
 	if state == REJECTED:
 		doc.add_comment("Comment", _("Rejection reason: {0}").format(escape_html(doc.rejection_reason)))
 
 	if state in (PENDING, APPROVED, REJECTED, CANCELLED):
 		notify(doc, state)
+
+
+def may_decide(doc, user: str | None = None) -> bool:
+	"""True when the server will accept this user's Approve or Reject."""
+	return can_review_timesheet(doc, user) and (is_admin(user) or not is_own_timesheet(doc, user))
+
+
+def onload(doc, method=None):
+	# read by public/js/timesheet_approval.js for the message above the form
+	if is_enabled() and doc.get(STATE_FIELD) == PENDING:
+		doc.set_onload("may_decide_on_hours", may_decide(doc))
+
+
+@frappe.whitelist()
+def get_workflow_transitions(doc: str | dict, raise_exception: bool = False) -> list[dict]:
+	"""Frappe's get_transitions (overridden in hooks.py) without decisions that would be refused.
+
+	Frappe picks transitions by role, and a per-user transition condition would also
+	hide the timesheet from the approvers' inbox. So the Actions menu is filtered here.
+	"""
+	from frappe.model.workflow import get_transitions
+
+	document = frappe.get_doc(frappe.parse_json(doc))
+	document.load_from_db()
+	transitions = get_transitions(document, raise_exception=raise_exception)
+
+	if document.doctype != DOCTYPE or not is_enabled() or may_decide(document):
+		return transitions
+	return [transition for transition in transitions if transition["action"] not in (APPROVE, REJECT)]
 
 
 def can_review(user: str | None = None) -> bool:
