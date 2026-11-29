@@ -1018,3 +1018,5 @@
 "Change the filters or reset them.","Zmień filtry albo je wyczyść."
 "This timesheet is waiting for approval. Only its approver can change these hours.","Ta karta czasu pracy czeka na zatwierdzenie. Godziny może w niej zmienić tylko osoba, która ją zatwierdza."
 "You are not an approver of these hours, so you cannot change them.","Nie zatwierdzasz tych godzin, więc nie możesz ich zmieniać."
+"Only its approver can split a timesheet that waits for approval.","Kartę czasu pracy czekającą na zatwierdzenie może podzielić tylko osoba, która ją zatwierdza."
+"Only a new draft of the same employee can take over hours waiting for approval.","Godziny czekające na zatwierdzenie może przejąć tylko nowa wersja robocza tego samego pracownika."

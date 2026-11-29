@@ -708,6 +708,77 @@ class TestTimesheetApproval(FrappeTestCase):
 				f"Corrected by {user}",
 			)
 
+	# For other apps (e.g. a time settlement page)
+	# --------------------------------------------
+
+	def test_approve_timesheet_submits_it(self):
+		act(EMPLOYEE, self.timesheet, approval.SEND_FOR_APPROVAL)
+		frappe.set_user(APPROVER)
+
+		approval.approve_timesheet(self.timesheet)
+
+		state = self.state()
+		self.assertEqual(
+			(state.workflow_state, state.docstatus, state.status), (approval.APPROVED, 1, "Submitted")
+		)
+
+	def test_approve_timesheet_refuses_hours_that_were_not_sent(self):
+		frappe.set_user(APPROVER)
+		with self.assertRaises(frappe.ValidationError):
+			approval.approve_timesheet(self.timesheet)
+
+		self.send_and_reject()
+		with self.assertRaises(frappe.ValidationError):
+			approval.approve_timesheet(self.timesheet)
+		self.assertEqual(self.state().docstatus, 0)
+
+	def test_approve_timesheet_refuses_who_may_not_decide(self):
+		act(EMPLOYEE, self.timesheet, approval.SEND_FOR_APPROVAL)
+		for user in (EMPLOYEE, PROJECT_MANAGER):
+			frappe.set_user(user)
+			with self.assertRaises(frappe.PermissionError):
+				approval.approve_timesheet(self.timesheet)
+
+	def draft_for_the_employee(self, from_time, to_time):
+		frappe.set_user(EMPLOYEE)
+		return self.log_hours(from_time, to_time)["timesheet_name"]
+
+	def test_hours_moved_out_of_a_waiting_timesheet_stay_sent(self):
+		act(EMPLOYEE, self.timesheet, approval.SEND_FOR_APPROVAL)
+		moved = self.draft_for_the_employee("2026-10-20 08:00:00", "2026-10-20 10:00:00")
+		frappe.set_user(APPROVER)
+		source = frappe.get_doc("Timesheet", self.timesheet)
+
+		approval.keep_as_sent(moved, source)
+
+		state, sent_on = frappe.db.get_value("Timesheet", moved, ["workflow_state", "approval_requested_on"])
+		self.assertEqual((state, sent_on), (approval.PENDING, source.approval_requested_on))
+
+	def test_only_sent_hours_are_kept_as_sent(self):
+		moved = self.draft_for_the_employee("2026-10-20 08:00:00", "2026-10-20 10:00:00")
+		frappe.set_user(APPROVER)
+
+		# the source was never sent
+		with self.assertRaises(frappe.PermissionError):
+			approval.keep_as_sent(moved, frappe.get_doc("Timesheet", self.timesheet))
+
+		act(EMPLOYEE, self.timesheet, approval.SEND_FOR_APPROVAL)
+		frappe.set_user(PROJECT_MANAGER)
+		# not an approver of the source
+		with self.assertRaises(frappe.PermissionError):
+			approval.keep_as_sent(moved, frappe.get_doc("Timesheet", self.timesheet))
+		self.assertEqual(frappe.db.get_value("Timesheet", moved, "workflow_state"), approval.DRAFT)
+
+	def test_timesheet_user_role_can_send_hours(self):
+		# the self-service role of apps that manage time, e.g. Project Control
+		if not frappe.db.exists("Role", "Timesheet User"):
+			frappe.get_doc({"doctype": "Role", "role_name": "Timesheet User", "desk_access": 1}).insert()
+		approval.setup()
+
+		workflow = frappe.get_doc("Workflow", approval.WORKFLOW_NAME)
+		sends = {row.allowed for row in workflow.transitions if row.action == approval.SEND_FOR_APPROVAL}
+		self.assertIn("Timesheet User", sends)
+
 	def test_only_the_assigned_project_manager_approves(self):
 		act(EMPLOYEE, self.timesheet, approval.SEND_FOR_APPROVAL)
 		with self.assertRaises(frappe.PermissionError):

@@ -2245,16 +2245,7 @@ def approve_timesheet_for_project_manager(timesheet: str):
 	if not timesheet:
 		frappe.throw(_("Timesheet is required"))
 
-	doc = frappe.get_doc("Timesheet", timesheet)
-	doc.check_permission("read")
-	if doc.workflow_state != timesheet_approval.PENDING or doc.docstatus != 0:
-		frappe.throw(_("Only a timesheet waiting for approval can be approved."))
-	if not timesheet_approval.can_review_timesheet(doc):
-		frappe.throw(_("You are not the assigned reviewer for this timesheet."), frappe.PermissionError)
-
-	from frappe.model.workflow import apply_workflow
-
-	doc = apply_workflow(doc, timesheet_approval.APPROVE)
+	doc = timesheet_approval.approve_timesheet(timesheet)
 	return {"name": doc.name, "workflow_state": doc.workflow_state, "total_hours": doc.total_hours}
 
 

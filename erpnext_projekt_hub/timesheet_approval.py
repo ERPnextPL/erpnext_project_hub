@@ -61,8 +61,9 @@ APPROVER_ROLES = (TIMESHEET_MANAGER, "Projects Manager", PROJECT_MANAGER)
 ADMIN_ROLES = ("System Manager",)
 REVIEWER_ROLES = (*APPROVER_ROLES, *ADMIN_ROLES)
 CANCEL_ROLES = (TIMESHEET_MANAGER, *ADMIN_ROLES)
-# Roles that log their own hours. "Employee Self Service" comes with HRMS and may be missing.
-EMPLOYEE_ROLES = ("Employee", "Employee Self Service", "Projects User")
+# Roles that log their own hours. "Employee Self Service" comes with HRMS and "Timesheet
+# User" with apps like Project Control; either may be missing.
+EMPLOYEE_ROLES = ("Employee", "Employee Self Service", "Projects User", "Timesheet User")
 # Submitting is the approval itself, so these roles lose Submit on Timesheet.
 ROLES_WITHOUT_SUBMIT = ("Employee Self Service", "Projects User", "HR User")
 
@@ -562,6 +563,48 @@ def _has_any_role(roles, user: str | None = None) -> bool:
 	if user == "Administrator":
 		return True
 	return bool(set(frappe.get_roles(user)) & set(roles))
+
+
+# Approval
+# --------
+# approve_timesheet, reject_timesheet, may_decide, keep_as_sent and is_enabled are also
+# what other apps call instead of submitting a timesheet themselves.
+
+
+def approve_timesheet(timesheet: str):
+	"""Approve a timesheet waiting for approval, which submits it. Returns the document."""
+	from frappe.model.workflow import apply_workflow
+
+	doc = frappe.get_doc(DOCTYPE, timesheet)
+	doc.check_permission("read")
+	if doc.docstatus != 0 or doc.get(STATE_FIELD) != PENDING:
+		frappe.throw(_("Only a timesheet waiting for approval can be approved."))
+	if not may_decide(doc):
+		frappe.throw(_("You are not the assigned reviewer for this timesheet."), frappe.PermissionError)
+
+	return apply_workflow(doc, APPROVE)
+
+
+def keep_as_sent(timesheet: str, source) -> None:
+	"""Mark a new draft as waiting for approval, like the timesheet its hours came from.
+
+	For an approver splitting a waiting timesheet: ``source`` is that timesheet as read
+	before the rows moved. The employee already sent these hours.
+	"""
+	if source.get(STATE_FIELD) != PENDING or not may_decide(source):
+		frappe.throw(
+			_("Only its approver can split a timesheet that waits for approval."), frappe.PermissionError
+		)
+	doc = frappe.get_doc(DOCTYPE, timesheet)
+	if doc.docstatus != 0 or doc.get(STATE_FIELD) != DRAFT or doc.employee != source.employee:
+		frappe.throw(_("Only a new draft of the same employee can take over hours waiting for approval."))
+
+	frappe.db.set_value(
+		DOCTYPE,
+		doc.name,
+		{STATE_FIELD: PENDING, "approval_requested_on": source.approval_requested_on},
+		update_modified=False,
+	)
 
 
 # Rejection with a reason
