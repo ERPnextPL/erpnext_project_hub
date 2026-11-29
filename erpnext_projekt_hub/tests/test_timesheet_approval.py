@@ -783,6 +783,7 @@ class TestTimesheetApproval(FrappeTestCase):
 
 	def test_timesheet_user_role_can_send_hours(self):
 		# the self-service role of apps that manage time, e.g. Project Control
+		frappe.set_user("Administrator")
 		if not frappe.db.exists("Role", "Timesheet User"):
 			frappe.get_doc({"doctype": "Role", "role_name": "Timesheet User", "desk_access": 1}).insert()
 		approval.setup()
