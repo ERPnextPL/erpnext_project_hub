@@ -11,6 +11,7 @@ The approval stage lives in ``workflow_state`` (workflow "Timesheet Approval"):
 Approvers never approve or reject their own hours; System Manager (and Administrator)
 have full rights, their own hours included. Timesheet Managers decide on anybody else's
 hours, Projects Managers and Project Managers only when they are asked to (get_approvers).
+Whoever may not decide on hours waiting for approval may not change them either.
 
 The standard ``status`` field keeps tracking billing (Submitted, Billed, Payslip, ...).
 Approving submits the timesheet, so only approved hours reach costs, invoices and payroll.
@@ -393,15 +394,22 @@ def validate(doc, method=None):
 	old_state = before.get(STATE_FIELD) if before else None
 	new_state = doc.get(STATE_FIELD)
 
+	# Rights are those over the hours as they were sent: changing the project or the
+	# employee in the same save must not hand them to the user.
+	sent = before or doc
+
 	if old_state == new_state:
-		if new_state == PENDING and not may_edit_pending(doc):
-			frappe.throw(
-				_(
+		if new_state == PENDING and not may_decide(sent):
+			if is_own_timesheet(sent):
+				message = _(
 					"This timesheet is waiting for approval, so its hours cannot be changed. "
 					"To correct them, withdraw it from approval (Actions → Withdraw) and send it again."
-				),
-				title=_("Waiting for approval"),
-			)
+				)
+			else:
+				message = _(
+					"This timesheet is waiting for approval. Only its approver can change these hours."
+				)
+			frappe.throw(message, title=_("Waiting for approval"))
 		return
 
 	if new_state == DRAFT and old_state == PENDING:
@@ -416,7 +424,7 @@ def validate(doc, method=None):
 	elif new_state in (APPROVED, REJECTED):
 		# Frappe stops the creator (allow_self_approval); this also covers hours that
 		# someone else entered for the approver's own Employee record.
-		if not can_review_timesheet(doc):
+		if not can_review_timesheet(sent):
 			frappe.throw(
 				_(
 					"Only the assigned project manager or an authorized timesheet reviewer can decide on these hours."
@@ -424,7 +432,7 @@ def validate(doc, method=None):
 				frappe.PermissionError,
 				title=_("Not allowed"),
 			)
-		if is_own_timesheet(doc) and not is_admin():
+		if (is_own_timesheet(sent) or is_own_timesheet(doc)) and not is_admin():
 			frappe.throw(
 				_("You cannot approve or reject your own hours. Another approver has to review them."),
 				frappe.PermissionError,
@@ -491,7 +499,7 @@ def on_change(doc, method=None):
 
 
 def may_decide(doc, user: str | None = None) -> bool:
-	"""True when the server will accept this user's Approve or Reject."""
+	"""True when the user may approve, reject or correct hours waiting for approval."""
 	return can_review_timesheet(doc, user) and (is_admin(user) or not is_own_timesheet(doc, user))
 
 
@@ -547,13 +555,6 @@ def is_own_timesheet(doc, user: str | None = None) -> bool:
 	"""True when the timesheet holds the user's own hours, or the user created it."""
 	user = user or frappe.session.user
 	return user in (get_employee_user(doc), doc.owner)
-
-
-def may_edit_pending(doc, user: str | None = None) -> bool:
-	"""Hours waiting for approval stay as sent; only a reviewer (not their author) corrects them."""
-	if is_admin(user):
-		return True
-	return can_review(user) and not is_own_timesheet(doc, user)
 
 
 def _has_any_role(roles, user: str | None = None) -> bool:

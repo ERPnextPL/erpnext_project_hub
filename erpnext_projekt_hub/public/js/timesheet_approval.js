@@ -72,13 +72,15 @@
 				if (is_author) {
 					message += ` ${__("To correct them first, {0}.", [action_hint("Withdraw")])}`;
 				}
-				if (is_own && frappe.user.has_role(APPROVER_ROLES)) {
-					// Approvers may edit pending timesheets of others, not their own (the
-					// server refuses it too); "Withdraw" stays in the Actions menu.
+				if (frappe.user.has_role(APPROVER_ROLES)) {
+					// The workflow leaves the form editable for every approver role, but only
+					// whoever decides on these hours may change them (the server refuses the
+					// others too); "Withdraw" stays in the Actions menu.
 					frm.disable_form();
-					message += `<div class="mt-2">${__(
-						"You do not approve your own hours; another approver reviews them."
-					)}</div>`;
+					const why = is_own
+						? __("You do not approve your own hours; another approver reviews them.")
+						: __("You are not an approver of these hours, so you cannot change them.");
+					message += `<div class="mt-2">${why}</div>`;
 				}
 			}
 			frm.set_intro(message, "orange");

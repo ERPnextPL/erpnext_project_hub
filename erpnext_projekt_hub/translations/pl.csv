@@ -1016,3 +1016,5 @@
 "Showing {0} of {1} timesheets. Decide on these or narrow the filters to see the rest.","Widoczne karty: {0} z {1}. Rozpatrz je albo zawęź filtry, aby zobaczyć pozostałe."
 "No timesheets match these filters","Żadna karta czasu pracy nie pasuje do filtrów"
 "Change the filters or reset them.","Zmień filtry albo je wyczyść."
+"This timesheet is waiting for approval. Only its approver can change these hours.","Ta karta czasu pracy czeka na zatwierdzenie. Godziny może w niej zmienić tylko osoba, która ją zatwierdza."
+"You are not an approver of these hours, so you cannot change them.","Nie zatwierdzasz tych godzin, więc nie możesz ich zmieniać."

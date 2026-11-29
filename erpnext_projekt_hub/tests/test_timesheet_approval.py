@@ -646,6 +646,68 @@ class TestTimesheetApproval(FrappeTestCase):
 		with self.assertRaises(frappe.ValidationError):
 			doc.save()
 
+	def pending_hours_as(self, user):
+		frappe.set_user(user)
+		return frappe.get_doc("Timesheet", self.timesheet)
+
+	def move_to_a_project_of(self, user, doc):
+		"""Point every row of the loaded timesheet at a new project managed by the user."""
+		session_user = frappe.session.user
+		frappe.set_user("Administrator")
+		project = frappe.new_doc("Project")
+		project.project_name = f"_Test Approval {frappe.generate_hash(length=6)}"
+		project.company = frappe.db.get_value("Company", {}, "name")
+		project.project_manager = user
+		project.insert()
+		task = frappe.get_doc({"doctype": "Task", "subject": "_Test Moved", "project": project.name}).insert()
+		frappe.set_user(session_user)
+
+		doc.parent_project = project.name
+		for row in doc.time_logs:
+			row.project, row.task = project.name, task.name
+
+	def test_a_manager_who_is_not_an_approver_cannot_edit_pending_hours(self):
+		act(EMPLOYEE, self.timesheet, approval.SEND_FOR_APPROVAL)
+
+		doc = self.pending_hours_as(PROJECT_MANAGER)
+		doc.time_logs[0].description = "Changed by someone else"
+
+		with self.assertRaises(frappe.ValidationError):
+			doc.save()
+		self.assertEqual(
+			frappe.db.get_value("Timesheet Detail", doc.time_logs[0].name, "description"), "Work"
+		)
+
+	def test_moving_pending_hours_to_own_project_gives_no_rights(self):
+		act(EMPLOYEE, self.timesheet, approval.SEND_FOR_APPROVAL)
+
+		# in one save, so the check has to look at the hours as they were sent
+		doc = self.pending_hours_as(PROJECT_MANAGER)
+		self.move_to_a_project_of(PROJECT_MANAGER, doc)
+		with self.assertRaises(frappe.ValidationError):
+			doc.save()
+
+		# nor does it let them approve in the same step
+		doc = self.pending_hours_as(PROJECT_MANAGER)
+		self.move_to_a_project_of(PROJECT_MANAGER, doc)
+		doc.workflow_state = approval.APPROVED
+		with self.assertRaises(frappe.PermissionError):
+			doc.submit()
+		self.assertEqual(self.state().workflow_state, approval.PENDING)
+
+	def test_approvers_still_correct_pending_hours(self):
+		act(EMPLOYEE, self.timesheet, approval.SEND_FOR_APPROVAL)
+
+		for user in (APPROVER, MANAGER, SYSADMIN):
+			doc = self.pending_hours_as(user)
+			doc.time_logs[0].description = f"Corrected by {user}"
+			doc.save()
+
+			self.assertEqual(
+				frappe.db.get_value("Timesheet Detail", doc.time_logs[0].name, "description"),
+				f"Corrected by {user}",
+			)
+
 	def test_only_the_assigned_project_manager_approves(self):
 		act(EMPLOYEE, self.timesheet, approval.SEND_FOR_APPROVAL)
 		with self.assertRaises(frappe.PermissionError):
