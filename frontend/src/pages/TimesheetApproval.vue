@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import {
 	AlertCircle,
 	Briefcase,
@@ -15,6 +15,7 @@ import {
 import OutlinerNav from "../components/OutlinerNav.vue";
 import BackToDeskButton from "../components/BackToDeskButton.vue";
 import { useTimesheetApprovalStore } from "../stores/timesheetApprovalStore";
+import { decideEach } from "../utils/timesheetApproval";
 import { translate } from "../utils/translation";
 
 const store = useTimesheetApprovalStore();
@@ -24,7 +25,13 @@ const selectedItem = ref(null);
 const rejectDialogOpen = ref(false);
 const rejectReason = ref("");
 const rejectTargets = ref([]);
+const rejectError = ref("");
 const actionLoading = ref(false);
+// whether the list on screen is narrowed by filters (typed ones count once applied)
+const filtered = ref(false);
+const failures = ref([]);
+const attempted = ref(0);
+const failurePanel = ref(null);
 
 const locale = computed(
 	() => window.frappe?.boot?.lang || window.lang || navigator.language || "en-US"
@@ -78,6 +85,7 @@ function projectNames(item) {
 function refresh() {
 	selectedNames.value = [];
 	selectedItem.value = null;
+	filtered.value = Object.values(filters).some(Boolean);
 	return store.fetchQueue({ ...filters });
 }
 
@@ -100,6 +108,35 @@ function closeDetails() {
 	selectedItem.value = null;
 }
 
+function describe(name) {
+	const item = store.items.find((entry) => entry.name === name);
+	if (!item) return name;
+	const employee = item.employee_name || item.employee || translate("Unknown employee");
+	return `${employee} · ${formatPeriod(item)} · ${formatHours(item.total_hours)} h (${name})`;
+}
+
+// Approve or reject each timesheet, reload the queue and list those that failed.
+async function decide(names, action, successMessage, indicator) {
+	actionLoading.value = true;
+	failures.value = [];
+	// read the descriptions before the reload takes decided timesheets off the list
+	const labels = new Map(names.map((name) => [name, describe(name)]));
+	try {
+		const { done, failed } = await decideEach(names, action);
+		if (done.length) frappe.show_alert({ message: successMessage, indicator });
+		await refresh();
+		attempted.value = names.length;
+		failures.value = failed.map((failure) => ({ ...failure, label: labels.get(failure.name) }));
+		if (failed.length) {
+			await nextTick();
+			failurePanel.value?.scrollIntoView({ block: "center" });
+		}
+		return done;
+	} finally {
+		actionLoading.value = false;
+	}
+}
+
 async function approve(names) {
 	if (!names.length || actionLoading.value) return;
 	const hours = names.reduce((sum, name) => {
@@ -112,22 +149,14 @@ async function approve(names) {
 			: translate("Approve {0} timesheets ({1} h)?", [names.length, formatHours(hours)]);
 	if (!confirm(question)) return;
 
-	actionLoading.value = true;
-	try {
-		for (const name of names) await store.approve(name);
-		frappe.show_alert({ message: translate("Timesheets approved"), indicator: "green" });
-		await refresh();
-	} catch (error) {
-		console.error("Failed to approve timesheets:", error);
-	} finally {
-		actionLoading.value = false;
-	}
+	await decide(names, store.approve, translate("Timesheets approved"), "green");
 }
 
 function openRejectDialog(names) {
 	if (!names.length || actionLoading.value) return;
 	rejectTargets.value = [...names];
 	rejectReason.value = "";
+	rejectError.value = "";
 	rejectDialogOpen.value = true;
 }
 
@@ -135,39 +164,49 @@ async function confirmReject() {
 	const reason = rejectReason.value.trim();
 	if (!reason || actionLoading.value) return;
 
-	actionLoading.value = true;
-	try {
-		for (const name of rejectTargets.value) await store.reject(name, reason);
-		rejectDialogOpen.value = false;
-		frappe.show_alert({ message: translate("Timesheets rejected"), indicator: "orange" });
-		await refresh();
-	} catch (error) {
-		console.error("Failed to reject timesheets:", error);
-	} finally {
-		actionLoading.value = false;
-	}
+	const done = await decide(
+		rejectTargets.value,
+		(name) => store.reject(name, reason),
+		translate("Timesheets rejected"),
+		"orange"
+	);
+	// When nothing was rejected the dialog stays, so the typed reason is not lost, and
+	// says why: it covers the list of failures behind it.
+	if (done.length) rejectDialogOpen.value = false;
+	else rejectError.value = failures.value[0]?.message || "";
 }
 
-onMounted(() => store.fetchQueue());
+function closeOnEscape(event) {
+	if (event.key !== "Escape" || actionLoading.value) return;
+	if (rejectDialogOpen.value) rejectDialogOpen.value = false;
+	else closeDetails();
+}
+
+onMounted(() => {
+	window.addEventListener("keydown", closeOnEscape);
+	store.fetchQueue();
+});
+onBeforeUnmount(() => window.removeEventListener("keydown", closeOnEscape));
 </script>
 
 <template>
 	<div class="min-h-screen bg-slate-50 text-slate-900">
 		<header class="sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur">
-			<div class="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
-				<div class="flex min-w-0 items-center gap-3">
+			<div class="flex h-16 items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
+				<div class="flex shrink-0 items-center gap-3">
 					<div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-orange-100 text-orange-600">
 						<ClipboardCheck class="h-5 w-5" />
 					</div>
-					<div class="min-w-0">
-						<h1 class="truncate text-lg font-semibold text-slate-900">{{ translate("Approve Hours") }}</h1>
-						<p class="truncate text-xs text-slate-500 max-sm:hidden">{{ translate("Review your project's pending hours") }}</p>
+					<!-- on a phone the navigation button next to it already names the page -->
+					<div class="max-sm:sr-only">
+						<h1 class="whitespace-nowrap text-lg font-semibold text-slate-900">{{ translate("Approve Hours") }}</h1>
+						<p class="text-xs text-slate-500 max-[1599px]:hidden">{{ translate("Review your project's pending hours") }}</p>
 					</div>
 				</div>
-				<div class="flex items-center gap-2">
+				<div class="flex min-w-0 items-center justify-end gap-2">
 					<button
 						type="button"
-						class="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-800 disabled:opacity-50"
+						class="shrink-0 rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-800 disabled:opacity-50"
 						:disabled="store.loading"
 						:title="translate('Refresh')"
 						@click="refresh"
@@ -206,7 +245,7 @@ onMounted(() => store.fetchQueue());
 				<div class="grid gap-3 md:grid-cols-5">
 					<label class="relative md:col-span-2">
 						<Search class="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-						<input v-model="filters.search" class="hub-input pl-9" :placeholder="translate('Search employee, project or task')" @keyup.enter="refresh" />
+						<input v-model="filters.search" class="hub-input !pl-9" :placeholder="translate('Search employee, project or task')" @keyup.enter="refresh" />
 					</label>
 					<select v-model="filters.project" class="hub-input">
 						<option value="">{{ translate("All projects") }}</option>
@@ -227,6 +266,23 @@ onMounted(() => store.fetchQueue());
 				</div>
 			</section>
 
+			<div v-if="failures.length" ref="failurePanel" role="alert" class="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+				<div class="flex items-start justify-between gap-3">
+					<p class="flex items-center gap-2 font-semibold">
+						<AlertCircle class="h-4 w-4 shrink-0" />
+						{{ translate("Not processed: {0} of {1}", [failures.length, attempted]) }}
+					</p>
+					<button type="button" class="rounded p-1 hover:bg-red-100" :aria-label="translate('Close')" @click="failures = []"><X class="h-4 w-4" /></button>
+				</div>
+				<ul class="mt-2 space-y-1">
+					<li v-for="failure in failures" :key="failure.name" class="[overflow-wrap:anywhere]"><span class="font-medium">{{ failure.label }}</span>: {{ failure.message }}</li>
+				</ul>
+			</div>
+
+			<p v-if="store.hasMore && !store.loading" class="rounded-xl border border-orange-200 bg-orange-50 p-3 text-sm text-orange-700">
+				{{ translate("Showing {0} of {1} timesheets. Decide on these or narrow the filters to see the rest.", [store.items.length, store.total]) }}
+			</p>
+
 			<div v-if="store.error" class="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
 				<AlertCircle class="h-4 w-4 shrink-0" />
 				{{ store.error }}
@@ -234,6 +290,12 @@ onMounted(() => store.fetchQueue());
 			<div v-else-if="store.loading" class="rounded-2xl border border-slate-200 bg-white py-16 text-center text-sm text-slate-500">
 				<RefreshCw class="mx-auto mb-3 h-6 w-6 animate-spin text-orange-500" />
 				{{ translate("Loading approval queue...") }}
+			</div>
+			<div v-else-if="!store.items.length && filtered" class="rounded-2xl border border-slate-200 bg-white px-4 py-16 text-center">
+				<Search class="mx-auto mb-3 h-10 w-10 text-slate-400" />
+				<h2 class="font-semibold text-slate-900">{{ translate("No timesheets match these filters") }}</h2>
+				<p class="mt-1 text-sm text-slate-500">{{ translate("Change the filters or reset them.") }}</p>
+				<button type="button" class="hub-button-secondary mt-4" @click="resetFilters">{{ translate("Reset filters") }}</button>
 			</div>
 			<div v-else-if="!store.items.length" class="rounded-2xl border border-slate-200 bg-white py-16 text-center">
 				<CheckCircle2 class="mx-auto mb-3 h-10 w-10 text-emerald-500" />
@@ -285,22 +347,22 @@ onMounted(() => store.fetchQueue());
 				</div>
 			</section>
 
-			<div v-if="selectedNames.length" class="sticky bottom-4 z-10 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white/95 p-3 shadow-xl backdrop-blur">
+			<div v-if="selectedNames.length" class="sticky bottom-4 z-10 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white/95 p-3 pl-16 shadow-xl backdrop-blur">
 				<span class="text-sm font-medium text-slate-700">{{ translate("Selected: {0}", [selectedNames.length]) }}</span>
 				<div class="flex gap-2"><button type="button" class="hub-button-secondary" :disabled="actionLoading" @click="openRejectDialog(selectedNames)">{{ translate("Reject") }}</button><button type="button" class="hub-button-primary" :disabled="actionLoading" @click="approve(selectedNames)">{{ translate("Approve selected") }}</button></div>
 			</div>
 		</main>
 
-		<div v-if="selectedItem" class="fixed inset-0 z-30 bg-slate-900/30" @click="closeDetails">
+		<div v-if="selectedItem" class="fixed inset-0 z-40 bg-slate-900/30" @click="closeDetails">
 			<aside class="absolute right-0 top-0 flex h-full w-full max-w-xl flex-col bg-white shadow-2xl" @click.stop>
 				<div class="flex items-start justify-between border-b border-slate-200 p-5"><div><p class="text-xs font-semibold uppercase tracking-wide text-orange-600">{{ translate("Pending approval") }}</p><h2 class="mt-1 text-lg font-semibold text-slate-900">{{ selectedItem.employee_name || selectedItem.employee }}</h2><p class="mt-1 text-sm text-slate-500">{{ projectNames(selectedItem) }} · {{ formatPeriod(selectedItem) }}</p></div><button type="button" class="rounded-lg p-2 text-slate-500 hover:bg-slate-100" @click="closeDetails"><X class="h-5 w-5" /></button></div>
-				<div class="flex-1 space-y-5 overflow-y-auto p-5"><div class="grid grid-cols-2 gap-3"><div class="rounded-xl bg-slate-50 p-3"><p class="text-xs text-slate-500">{{ translate("Total hours") }}</p><p class="mt-1 text-2xl font-bold text-slate-900">{{ formatHours(selectedItem.total_hours) }} h</p></div><div class="rounded-xl bg-slate-50 p-3"><p class="text-xs text-slate-500">{{ translate("Sent on") }}</p><p class="mt-1 text-sm font-semibold text-slate-900">{{ formatDateTime(selectedItem.approval_requested_on) }}</p></div></div><div class="space-y-3"><h3 class="text-sm font-semibold text-slate-800">{{ translate("Time entries") }}</h3><div v-for="entry in selectedItem.entries" :key="entry.name" class="rounded-xl border border-slate-200 p-3"><div class="flex items-start justify-between gap-3"><div class="min-w-0"><p class="font-medium text-slate-800">{{ entry.task_subject || translate("No task") }}</p><p class="mt-1 text-xs text-slate-500">{{ entry.project_name || translate("No project") }} · {{ entry.activity_type || translate("No activity") }}</p></div><span class="shrink-0 font-semibold text-slate-900">{{ formatHours(entry.hours) }} h</span></div><p class="mt-2 text-xs text-slate-500">{{ formatDateTime(entry.from_time) }} – {{ formatDateTime(entry.to_time) }}</p><p v-if="entry.description" class="mt-2 whitespace-pre-wrap text-sm text-slate-700">{{ entry.description }}</p></div></div></div>
+				<div class="flex-1 space-y-5 overflow-y-auto p-5"><div class="grid grid-cols-2 gap-3"><div class="rounded-xl bg-slate-50 p-3"><p class="text-xs text-slate-500">{{ translate("Total hours") }}</p><p class="mt-1 text-2xl font-bold text-slate-900">{{ formatHours(selectedItem.total_hours) }} h</p></div><div class="rounded-xl bg-slate-50 p-3"><p class="text-xs text-slate-500">{{ translate("Sent on") }}</p><p class="mt-1 text-sm font-semibold text-slate-900">{{ formatDateTime(selectedItem.approval_requested_on) }}</p></div></div><div class="space-y-3"><h3 class="text-sm font-semibold text-slate-800">{{ translate("Time entries") }}</h3><div v-for="entry in selectedItem.entries" :key="entry.name" class="rounded-xl border border-slate-200 p-3"><div class="flex items-start justify-between gap-3"><div class="min-w-0 [overflow-wrap:anywhere]"><p class="font-medium text-slate-800">{{ entry.task_subject || translate("No task") }}</p><p class="mt-1 text-xs text-slate-500">{{ entry.project_name || translate("No project") }} · {{ entry.activity_type || translate("No activity") }}</p></div><span class="shrink-0 font-semibold text-slate-900">{{ formatHours(entry.hours) }} h</span></div><p class="mt-2 text-xs text-slate-500">{{ formatDateTime(entry.from_time) }} – {{ formatDateTime(entry.to_time) }}</p><p v-if="entry.description" class="mt-2 whitespace-pre-wrap text-sm text-slate-700 [overflow-wrap:anywhere]">{{ entry.description }}</p></div></div></div>
 				<div class="flex gap-2 border-t border-slate-200 p-5"><button type="button" class="hub-button-secondary flex-1" :disabled="actionLoading" @click="openRejectDialog([selectedItem.name])">{{ translate("Reject") }}</button><button type="button" class="hub-button-primary flex-1" :disabled="actionLoading" @click="approve([selectedItem.name])">{{ translate("Approve") }}</button></div>
 			</aside>
 		</div>
 
-		<div v-if="rejectDialogOpen" class="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/40 p-4">
-			<div class="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl"><div class="flex items-center justify-between"><h2 class="text-lg font-semibold text-slate-900">{{ translate("Reject timesheet") }}</h2><button type="button" class="rounded-lg p-2 text-slate-500 hover:bg-slate-100" @click="rejectDialogOpen = false"><X class="h-5 w-5" /></button></div><p class="mt-2 text-sm text-slate-500">{{ translate("The employee will see this reason and can correct the hours.") }}</p><textarea v-model="rejectReason" rows="4" class="hub-input mt-4 resize-none" :placeholder="translate('Explain what needs to be corrected')"></textarea><div class="mt-4 flex justify-end gap-2"><button type="button" class="hub-button-secondary" @click="rejectDialogOpen = false">{{ translate("Cancel") }}</button><button type="button" class="hub-button-danger" :disabled="!rejectReason.trim() || actionLoading" @click="confirmReject">{{ translate("Reject") }}</button></div></div>
+		<div v-if="rejectDialogOpen" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+			<div class="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl"><div class="flex items-center justify-between"><h2 class="text-lg font-semibold text-slate-900">{{ translate("Reject timesheet") }}</h2><button type="button" class="rounded-lg p-2 text-slate-500 hover:bg-slate-100" @click="rejectDialogOpen = false"><X class="h-5 w-5" /></button></div><p class="mt-2 text-sm text-slate-500">{{ translate("The employee will see this reason and can correct the hours.") }}</p><textarea v-model="rejectReason" rows="4" class="hub-input mt-4 resize-none" :placeholder="translate('Explain what needs to be corrected')"></textarea><p v-if="rejectError" role="alert" class="mt-2 text-sm text-red-700 [overflow-wrap:anywhere]">{{ rejectError }}</p><div class="mt-4 flex justify-end gap-2"><button type="button" class="hub-button-secondary" @click="rejectDialogOpen = false">{{ translate("Cancel") }}</button><button type="button" class="hub-button-danger" :disabled="!rejectReason.trim() || actionLoading" @click="confirmReject">{{ translate("Reject") }}</button></div></div>
 		</div>
 		<BackToDeskButton />
 	</div>

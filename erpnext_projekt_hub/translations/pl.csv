@@ -1012,3 +1012,7 @@
 "You can only send your own time logs for approval","Do zatwierdzenia możesz wysyłać tylko własne wpisy czasu"
 "This time log is already submitted or cancelled","Ten wpis czasu jest już zatwierdzony lub anulowany"
 "This time log is not ready to be sent for approval","Tego wpisu czasu nie można teraz wysłać do zatwierdzenia"
+"Not processed: {0} of {1}","Nierozpatrzone karty: {0} z {1}"
+"Showing {0} of {1} timesheets. Decide on these or narrow the filters to see the rest.","Widoczne karty: {0} z {1}. Rozpatrz je albo zawęź filtry, aby zobaczyć pozostałe."
+"No timesheets match these filters","Żadna karta czasu pracy nie pasuje do filtrów"
+"Change the filters or reset them.","Zmień filtry albo je wyczyść."

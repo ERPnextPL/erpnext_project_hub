@@ -118,3 +118,36 @@ export function rejectedTimesheets(logs = []) {
 	});
 	return [...byTimesheet.values()];
 }
+
+/**
+ * Decide on each timesheet in turn. A failure (e.g. withdrawn in the meantime) is
+ * collected and does not stop the others.
+ */
+export async function decideEach(names, decide) {
+	const done = [];
+	const failed = [];
+	for (const name of names) {
+		try {
+			await decide(name);
+			done.push(name);
+		} catch (error) {
+			failed.push({ name, message: error.message });
+		}
+	}
+	return { done, failed };
+}
+
+/** The server's own message from a failed API answer, without markup or exception class. */
+export function readableApiError(data, fallback) {
+	try {
+		const text = JSON.parse(data?._server_messages || "[]")
+			.map((entry) => JSON.parse(entry).message)
+			.join(" ")
+			.replace(/<[^>]*>/g, "")
+			.trim();
+		if (text) return text;
+	} catch {
+		// not the JSON Frappe sends: use the exception text below
+	}
+	return data?.exception?.replace(/^[\w.]+:\s*/, "") || fallback;
+}

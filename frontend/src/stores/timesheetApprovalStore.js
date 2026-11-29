@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
+import { readableApiError } from "../utils/timesheetApproval";
 import { translate } from "../utils/translation";
 
 function getCsrfToken() {
@@ -18,17 +19,20 @@ async function apiCall(method, params = {}) {
 		if (value !== null && value !== undefined && value !== "") formData.append(key, value);
 	});
 
-	const response = await fetch(`/api/method/${method}`, {
-		method: "POST",
-		headers: { "X-Frappe-CSRF-Token": getCsrfToken() },
-		body: formData,
-	});
-	const data = await response.json();
-	if (!response.ok) {
-		const error = data.exception || data._server_messages || translate("API Error");
-		if (window.frappe) frappe.show_alert({ message: error, indicator: "red" });
-		throw new Error(error);
+	let response;
+	let data;
+	try {
+		response = await fetch(`/api/method/${method}`, {
+			method: "POST",
+			headers: { "X-Frappe-CSRF-Token": getCsrfToken() },
+			body: formData,
+		});
+		data = await response.json();
+	} catch {
+		// no connection, or an error page instead of JSON
+		throw new Error(translate("API Error"));
 	}
+	if (!response.ok) throw new Error(readableApiError(data, translate("API Error")));
 	return data.message;
 }
 
@@ -38,6 +42,7 @@ export const useTimesheetApprovalStore = defineStore("timesheetApproval", () => 
 	const employees = ref([]);
 	const total = ref(0);
 	const totalHours = ref(0);
+	const hasMore = ref(false);
 	const loading = ref(false);
 	const error = ref("");
 
@@ -51,6 +56,7 @@ export const useTimesheetApprovalStore = defineStore("timesheetApproval", () => 
 			employees.value = data?.employees || [];
 			total.value = data?.total || 0;
 			totalHours.value = data?.total_hours || 0;
+			hasMore.value = Boolean(data?.has_more);
 		} catch (err) {
 			error.value = err.message || translate("Failed to load approval queue");
 		} finally {
@@ -71,5 +77,17 @@ export const useTimesheetApprovalStore = defineStore("timesheetApproval", () => 
 		});
 	}
 
-	return { items, projects, employees, total, totalHours, loading, error, fetchQueue, approve, reject };
+	return {
+		items,
+		projects,
+		employees,
+		total,
+		totalHours,
+		hasMore,
+		loading,
+		error,
+		fetchQueue,
+		approve,
+		reject,
+	};
 });

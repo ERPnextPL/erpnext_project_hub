@@ -38,3 +38,5 @@
 36. A workflow transition's `condition` is evaluated as whoever triggers the change, also when Frappe builds the next approvers' Workflow Actions → per-user conditions (author only) go only on transitions into optional states, never on the ones that fill the approvers' inbox.
 37. Frappe's `allow_self_approval` compares the user with the document's creator only → for "not your own hours" also compare with the employee's user on the server, and put the full-rights (System Manager) transition rows last: Frappe applies the last row matching the user's roles.
 38. The live page's `.hidden` is `display: none !important` (Bootstrap), so `hidden md:block` never shows → hide with the opposite variant (`max-md:hidden`).
+39. `db_set` runs `on_change` too (another app may call it in `on_submit`) → a state-change notification remembers on `doc.flags` what it announced.
+40. frappe-ui's preset defines screens only up to `xl` → `2xl:` / `max-2xl:` generate no CSS; use `max-[1599px]:`.

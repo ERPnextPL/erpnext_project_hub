@@ -1,9 +1,11 @@
 import { describe, it, expect } from "vitest";
 import {
 	APPROVAL,
+	decideEach,
 	getApprovalBadge,
 	getApprovalState,
 	isEditableLog,
+	readableApiError,
 	rejectedTimesheets,
 	summarizeApproval,
 	timesheetsToSend,
@@ -91,5 +93,43 @@ describe("rejectedTimesheets", () => {
 				entries: 2,
 			},
 		]);
+	});
+});
+
+describe("decideEach", () => {
+	it("goes on after a failure and says which timesheets failed", async () => {
+		const asked = [];
+		const result = await decideEach(["TS-1", "TS-2", "TS-3"], async (name) => {
+			asked.push(name);
+			if (name === "TS-2") throw new Error("Already withdrawn");
+		});
+
+		expect(asked).toEqual(["TS-1", "TS-2", "TS-3"]);
+		expect(result.done).toEqual(["TS-1", "TS-3"]);
+		expect(result.failed).toEqual([{ name: "TS-2", message: "Already withdrawn" }]);
+	});
+});
+
+describe("readableApiError", () => {
+	it("shows the server's message without markup", () => {
+		const data = {
+			exception: "frappe.exceptions.ValidationError: raw",
+			_server_messages: JSON.stringify([
+				JSON.stringify({ message: "Only a <b>pending</b> timesheet can be approved." }),
+			]),
+		};
+
+		expect(readableApiError(data, "API Error")).toBe("Only a pending timesheet can be approved.");
+	});
+
+	it("drops the exception class when there is no message", () => {
+		const data = { exception: "frappe.exceptions.PermissionError: Not allowed: ask a manager" };
+
+		expect(readableApiError(data, "API Error")).toBe("Not allowed: ask a manager");
+	});
+
+	it("falls back when the answer says nothing readable", () => {
+		expect(readableApiError({ _server_messages: "not json" }, "API Error")).toBe("API Error");
+		expect(readableApiError(undefined, "API Error")).toBe("API Error");
 	});
 });
