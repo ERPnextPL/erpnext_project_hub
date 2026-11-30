@@ -1,0 +1,107 @@
+{
+ "actions": [],
+ "creation": "2026-11-30 00:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "timesheet_notifications_section",
+  "email_column",
+  "email_on_pending",
+  "email_on_approved",
+  "email_on_rejected",
+  "email_on_cancelled",
+  "bell_column",
+  "bell_on_pending",
+  "bell_on_approved",
+  "bell_on_rejected",
+  "bell_on_cancelled"
+ ],
+ "fields": [
+  {
+   "fieldname": "timesheet_notifications_section",
+   "fieldtype": "Section Break",
+   "label": "Timesheet approval notifications",
+   "description": "Who is told when hours move through approval. Each event can ring the bell in Desk, send an e-mail, both or neither. E-mails also need an outgoing e-mail account on the site."
+  },
+  {
+   "fieldname": "email_column",
+   "fieldtype": "Column Break",
+   "label": "E-mail"
+  },
+  {
+   "default": "0",
+   "fieldname": "email_on_pending",
+   "fieldtype": "Check",
+   "label": "Hours sent for approval (to the approvers)"
+  },
+  {
+   "default": "0",
+   "fieldname": "email_on_approved",
+   "fieldtype": "Check",
+   "label": "Hours approved (to the employee)"
+  },
+  {
+   "default": "1",
+   "fieldname": "email_on_rejected",
+   "fieldtype": "Check",
+   "label": "Hours rejected (to the employee)"
+  },
+  {
+   "default": "0",
+   "fieldname": "email_on_cancelled",
+   "fieldtype": "Check",
+   "label": "Approval cancelled (to the employee)"
+  },
+  {
+   "fieldname": "bell_column",
+   "fieldtype": "Column Break",
+   "label": "Desk notification (bell)"
+  },
+  {
+   "default": "0",
+   "fieldname": "bell_on_pending",
+   "fieldtype": "Check",
+   "label": "Hours sent for approval (to the approvers)"
+  },
+  {
+   "default": "0",
+   "fieldname": "bell_on_approved",
+   "fieldtype": "Check",
+   "label": "Hours approved (to the employee)"
+  },
+  {
+   "default": "1",
+   "fieldname": "bell_on_rejected",
+   "fieldtype": "Check",
+   "label": "Hours rejected (to the employee)"
+  },
+  {
+   "default": "0",
+   "fieldname": "bell_on_cancelled",
+   "fieldtype": "Check",
+   "label": "Approval cancelled (to the employee)"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "issingle": 1,
+ "links": [],
+ "modified": "2026-11-30 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Projekt HUB",
+ "name": "Projekt HUB Settings",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}
