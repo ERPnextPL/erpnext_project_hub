@@ -22,6 +22,7 @@ import {
 	Hourglass,
 	XCircle,
 	Undo2,
+	ExternalLink,
 } from "lucide-vue-next";
 import OutlinerNav from "../components/OutlinerNav.vue";
 import BackToDeskButton from "../components/BackToDeskButton.vue";
@@ -504,6 +505,11 @@ function toggleToSendOnly() {
 }
 
 const withdrawingTimesheet = ref("");
+
+function openTimesheetInDesk(log) {
+	if (!log?.timesheet_name) return;
+	realWindow?.open(`/app/timesheet/${encodeURIComponent(log.timesheet_name)}`, "_blank", "noopener,noreferrer");
+}
 
 // Back to draft before anyone reviewed it; the whole timesheet goes back, not one entry.
 async function handleWithdraw(log) {
@@ -1343,6 +1349,16 @@ async function handleDeleteLog(log) {
 									>
 										<Trash2 class="w-4 h-4" />
 										{{ translate("Delete") }}
+									</button>
+									<button
+										v-if="log.timesheet_name"
+										type="button"
+										@click="openTimesheetInDesk(log)"
+										class="flex items-center gap-1 px-3 py-2 text-xs font-semibold text-gray-700 border border-gray-300 rounded-lg hover:bg-gray-50"
+										:title="translate('Open the timesheet in Desk')"
+									>
+										<ExternalLink class="w-4 h-4" />
+										{{ translate("Open in Desk") }}
 									</button>
 								</div>
 							</div>

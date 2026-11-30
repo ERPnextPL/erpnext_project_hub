@@ -1373,6 +1373,11 @@ async function navigateToParent() {
 	}
 }
 
+function openTimesheetInDesk(log) {
+	if (!log?.timesheet_name) return;
+	realWindow?.open(`/app/timesheet/${encodeURIComponent(log.timesheet_name)}`, "_blank", "noopener,noreferrer");
+}
+
 function openInDesk() {
 	realWindow?.open(`/app/task/${props.task.name}`, "_blank");
 }
@@ -2781,6 +2786,14 @@ async function deleteAttachment(fileName) {
 											>
 												{{ translate(getApprovalBadge(log).label) }}
 											</span>
+											<button
+												v-if="log.timesheet_name"
+												@click="openTimesheetInDesk(log)"
+												class="hub-tap rounded-md p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700"
+												:title="translate('Open the timesheet in Desk')"
+											>
+												<ExternalLink class="h-3.5 w-3.5" />
+											</button>
 											<button
 												v-if="log.can_edit"
 												@click="openEditTimelog(log)"
