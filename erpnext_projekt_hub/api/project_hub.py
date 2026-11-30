@@ -7,6 +7,7 @@ from math import isfinite
 
 import frappe
 from frappe import _
+from frappe.core.doctype.file.utils import get_content_hash
 from frappe.utils import cint, flt, today
 
 from erpnext_projekt_hub import request_queue
@@ -3234,8 +3235,36 @@ def get_task_attachments(task_name: str):
 	return frappe.get_all(
 		"File",
 		filters={"attached_to_doctype": "Task", "attached_to_name": task_name},
-		fields=["name", "file_name", "file_url", "file_size", "file_type", "is_private", "owner", "creation"],
+		fields=["name", "file_name", "file_url", "file_size", "file_type", "content_hash", "is_private", "owner", "creation"],
 		order_by="creation desc",
+	)
+
+
+@frappe.whitelist()
+def find_matching_task_attachment(task_name: str):
+	"""Return an existing task attachment with the same uploaded file content."""
+	require_project_hub_access()
+	if not task_name:
+		frappe.throw(_("Task name is required"))
+
+	task = frappe.get_doc("Task", task_name)
+	if not frappe.has_permission("Task", "read", doc=task):
+		frappe.throw(_("Not permitted"), frappe.PermissionError)
+
+	uploaded_file = frappe.request.files.get("file")
+	if not uploaded_file:
+		frappe.throw(_("File is required"))
+
+	content_hash = get_content_hash(uploaded_file.read())
+	return frappe.db.get_value(
+		"File",
+		{
+			"attached_to_doctype": "Task",
+			"attached_to_name": task_name,
+			"content_hash": content_hash,
+		},
+		["name", "file_name", "file_url", "file_size", "file_type", "content_hash"],
+		as_dict=True,
 	)
 
 

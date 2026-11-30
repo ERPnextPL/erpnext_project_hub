@@ -414,6 +414,7 @@
 "Failed to update task","Nie udało się zaktualizować zadania"
 "Failed to update time entry","Nie udało się zaktualizować wpisu czasu"
 "Failed to upload file","Nie udało się przesłać pliku"
+"[File not found]","[Nie odnaleziono pliku]"
 "Filter by project","Filtruj według projektu"
 "Filtering by selected milestones","Filtrowanie po wybranych kamieniach milowych"
 "Filters apply to the list and totals below.","Filtry dotyczą listy i sum poniżej."
