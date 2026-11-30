@@ -6,6 +6,7 @@ import { escapeHtml } from "../utils/plainText";
 import QuickAddTask from "./QuickAddTask.vue";
 import DatePickerField from "./DatePickerField.vue";
 import UserSelect from "./UserSelect.vue";
+import { useTitle } from "@vueuse/core";
 import TimeLogModal from "./TimeLogModal.vue?v=20241220-2030";
 import dayjs from "dayjs";
 
@@ -302,6 +303,11 @@ const isClosed = computed(() =>
 );
 
 const taskIssueTitle = computed(() => editableTask.value.subject || props.task.subject || props.task.name);
+
+useTitle(taskIssueTitle, {
+	titleTemplate: "%s · Projekt HUB",
+	restoreOnUnmount: () => "Projekt HUB",
+});
 
 const completedSubtasks = computed(() => {
 	return directSubtasks.value.filter((item) => item.status === "Completed").length;
