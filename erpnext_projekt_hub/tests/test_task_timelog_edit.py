@@ -5,7 +5,12 @@ from frappe.model.workflow import apply_workflow
 from frappe.tests.utils import FrappeTestCase
 
 from erpnext_projekt_hub.access import PROJEKT_HUB_ROLE
-from erpnext_projekt_hub.api.project_hub import create_timelog, get_task_timelogs, update_timelog
+from erpnext_projekt_hub.api.project_hub import (
+	create_timelog,
+	delete_timelog,
+	get_task_timelogs,
+	update_timelog,
+)
 from erpnext_projekt_hub.overrides.timesheet import HubTimesheet
 
 test_ignore = ["Task", "Timesheet"]
@@ -87,6 +92,31 @@ class TestTaskTimelogEdit(FrappeTestCase):
 		frappe.set_user(other_user)
 		log = get_log(self.task.name, self.log["timelog_name"])
 		self.assertEqual(log.can_edit, 0)
+
+	def test_hub_only_user_can_create_edit_and_delete_own_time_log(self):
+		"""A user holding only the Projekt HUB User role has no Timesheet doctype permission."""
+		user = "_test_timelog_hub_only@example.com"
+		if not frappe.db.exists("User", user):
+			frappe.get_doc(
+				{"doctype": "User", "email": user, "first_name": "Hub", "send_welcome_email": 0}
+			).insert(ignore_permissions=True)
+		frappe.get_doc("User", user).add_roles(PROJEKT_HUB_ROLE)
+		self.assertFalse(frappe.has_permission("Timesheet", "create", user=user))
+
+		frappe.set_user(user)
+		log = create_timelog(
+			task=self.task.name,
+			hours=1,
+			activity_type="_Test Timelog Edit",
+			description="Hub only",
+			from_time="2026-10-02 08:00:00",
+			to_time="2026-10-02 09:00:00",
+		)
+		update_timelog(log["timelog_name"], hours=2, to_time="2026-10-02 10:00:00")
+		self.assertEqual(get_log(self.task.name, log["timelog_name"]).hours, 2)
+
+		delete_timelog(log["timelog_name"])
+		self.assertFalse(frappe.db.exists("Timesheet Detail", log["timelog_name"]))
 
 	def test_submitting_timesheet_keeps_task_status(self):
 		frappe.db.set_value("Task", self.task.name, "status", "Pending Review")
