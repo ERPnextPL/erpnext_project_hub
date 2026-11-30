@@ -2262,6 +2262,8 @@ def create_timelog(
 	"""
 	Create a time log entry for a task.
 	Each entry is a new Timesheet of its own, so it can be approved or rejected alone.
+	The write skips Timesheet doctype permissions: Projekt HUB users do not
+	always hold Employee / Projects User, and ownership is enforced here.
 	"""
 	require_project_hub_access()
 	if not task or not hours:
@@ -2307,7 +2309,7 @@ def create_timelog(
 			"time_logs": [timelog_row],
 		}
 	)
-	timesheet.insert()
+	timesheet.insert(ignore_permissions=True)
 
 	# Return the created log with user info
 	latest_log = timesheet.time_logs[-1]
@@ -2389,7 +2391,7 @@ def update_timelog(
 	if is_billable is not None and timelog.meta.has_field("is_billable"):
 		timelog.is_billable = cint(is_billable)
 
-	timesheet.save()
+	timesheet.save(ignore_permissions=True)
 
 	return {
 		"timelog_name": timelog.name,
@@ -2457,11 +2459,11 @@ def delete_timelog(timelog_name: str):
 	# Check if this is the last time log before removing
 	if len(timesheet.time_logs) == 1:
 		# If this is the last time log, delete the entire timesheet
-		frappe.delete_doc("Timesheet", timesheet.name)
+		frappe.delete_doc("Timesheet", timesheet.name, ignore_permissions=True)
 	else:
 		# Otherwise, just remove this time log and save
 		timesheet.remove(row)
-		timesheet.save()
+		timesheet.save(ignore_permissions=True)
 
 	# Log administrative deletion for audit trail
 	if is_admin_deletion:
