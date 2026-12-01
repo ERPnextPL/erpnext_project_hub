@@ -43,6 +43,12 @@ def act(user, timesheet_name, action):
 	return apply_workflow(frappe.get_doc("Timesheet", timesheet_name), action)
 
 
+def set_notifications(**flags):
+	"""Projekt HUB Settings: e.g. email_on_approved=1, bell_on_rejected=0 (rolled back in tearDown)."""
+	for fieldname, value in flags.items():
+		frappe.db.set_single_value("Projekt HUB Settings", fieldname, value)
+
+
 def recipients_of(sendmail):
 	return [user for call in sendmail.call_args_list for user in call.kwargs["recipients"]]
 
@@ -427,6 +433,7 @@ class TestTimesheetApproval(FrappeTestCase):
 
 	@patch(HAS_EMAIL_ACCOUNT, return_value=True)
 	def test_a_db_set_during_submit_does_not_notify_twice(self, _has_email_account):
+		set_notifications(email_on_approved=1)
 		act(EMPLOYEE, self.timesheet, approval.SEND_FOR_APPROVAL)
 		controller = type(frappe.get_doc("Timesheet", self.timesheet))
 		on_submit = controller.on_submit
@@ -467,6 +474,7 @@ class TestTimesheetApproval(FrappeTestCase):
 
 	@patch(HAS_EMAIL_ACCOUNT, return_value=True)
 	def test_notifications(self, _has_email_account):
+		set_notifications(email_on_pending=1, email_on_approved=1)
 		with patch(SENDMAIL) as sendmail:
 			act(EMPLOYEE, self.timesheet, approval.SEND_FOR_APPROVAL)
 		# the project manager is asked, not the employee who sent it
@@ -488,6 +496,49 @@ class TestTimesheetApproval(FrappeTestCase):
 			act(EMPLOYEE, self.timesheet, approval.RESUBMIT)
 			act(APPROVER, self.timesheet, approval.APPROVE)
 		self.assertEqual(recipients_of(sendmail), [APPROVER, EMPLOYEE])
+
+	@patch(HAS_EMAIL_ACCOUNT, return_value=True)
+	def test_by_default_only_a_rejection_notifies(self, _has_email_account):
+		def bell(user):
+			return frappe.db.exists(
+				"Notification Log",
+				{"for_user": user, "document_type": "Timesheet", "document_name": self.timesheet},
+			)
+
+		with patch(SENDMAIL) as sendmail:
+			act(EMPLOYEE, self.timesheet, approval.SEND_FOR_APPROVAL)
+		sendmail.assert_not_called()
+		self.assertFalse(bell(APPROVER))
+
+		with patch(SENDMAIL) as sendmail:
+			frappe.set_user(APPROVER)
+			approval.reject_timesheet(self.timesheet, "Missing description")
+		self.assertEqual(recipients_of(sendmail), [EMPLOYEE])
+		self.assertTrue(bell(EMPLOYEE))
+
+		frappe.db.delete("Notification Log", {"document_name": self.timesheet})
+		with patch(SENDMAIL) as sendmail:
+			act(EMPLOYEE, self.timesheet, approval.RESUBMIT)
+			act(APPROVER, self.timesheet, approval.APPROVE)
+		sendmail.assert_not_called()
+		self.assertFalse(bell(APPROVER))
+		self.assertFalse(bell(EMPLOYEE))
+
+	@patch(HAS_EMAIL_ACCOUNT, return_value=True)
+	def test_a_rejection_can_be_silenced_in_the_settings(self, _has_email_account):
+		set_notifications(email_on_rejected=0, bell_on_rejected=0)
+		act(EMPLOYEE, self.timesheet, approval.SEND_FOR_APPROVAL)
+		with patch(SENDMAIL) as sendmail:
+			frappe.set_user(APPROVER)
+			approval.reject_timesheet(self.timesheet, "Missing description")
+
+		sendmail.assert_not_called()
+		self.assertFalse(
+			frappe.db.exists(
+				"Notification Log",
+				{"for_user": EMPLOYEE, "document_type": "Timesheet", "document_name": self.timesheet},
+			)
+		)
 
 	@patch(HAS_EMAIL_ACCOUNT, return_value=False)
 	def test_without_email_account_the_bell_still_rings(self, _has_email_account):
@@ -514,6 +565,7 @@ class TestTimesheetApproval(FrappeTestCase):
 		def broken(*args, **kwargs):
 			frappe.throw(_("Mail server down"))
 
+		set_notifications(email_on_approved=1)
 		with patch(HAS_EMAIL_ACCOUNT, return_value=True), patch(SENDMAIL, side_effect=broken):
 			apply_workflow(frappe.get_doc("Timesheet", self.timesheet), approval.APPROVE)
 

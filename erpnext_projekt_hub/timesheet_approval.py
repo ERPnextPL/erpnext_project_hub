@@ -694,12 +694,46 @@ def reject_timesheet(timesheet: str, reason: str):
 # -------------
 
 
+SETTINGS = "Projekt HUB Settings"
+# What goes out when the setting was never saved: only a rejection tells the employee.
+NOTIFICATION_DEFAULTS = {
+	PENDING: {"email": False, "bell": False},
+	APPROVED: {"email": False, "bell": False},
+	REJECTED: {"email": True, "bell": True},
+	CANCELLED: {"email": False, "bell": False},
+}
+_STATE_SETTING_KEY = {PENDING: "pending", APPROVED: "approved", REJECTED: "rejected", CANCELLED: "cancelled"}
+
+
+def get_notification_channels(state) -> dict[str, bool]:
+	"""Which channels ("email", "bell") are on for this approval state, per Projekt HUB Settings."""
+	channels = dict(NOTIFICATION_DEFAULTS.get(state, {"email": False, "bell": False}))
+	key = _STATE_SETTING_KEY.get(state)
+	if not key:
+		return channels
+
+	for channel in channels:
+		try:
+			value = frappe.db.get_single_value(SETTINGS, f"{channel}_on_{key}")
+		except frappe.DoesNotExistError:
+			# the settings doctype is created by migrate; until then the defaults apply
+			return channels
+		if value is not None:
+			channels[channel] = bool(cint(value))
+	return channels
+
+
 def notify(doc, state):
 	"""Desk notification and e-mail for the people who act next. Never blocks the transition.
 
-	The desk notification (bell) always goes out; the e-mail only when the site has an
-	outgoing e-mail account, so a missing account neither fails nor shows an error.
+	Which events notify, and through which channel, is set in Projekt HUB Settings (by default
+	only a rejection does). The e-mail also needs an outgoing e-mail account on the site, so a
+	missing account neither fails nor shows an error.
 	"""
+	channels = get_notification_channels(state)
+	if not (channels["email"] or channels["bell"]):
+		return
+
 	# A failure below must not leave its message on screen after a successful transition.
 	saved_messages = frappe.get_message_log()
 	try:
@@ -713,11 +747,12 @@ def notify(doc, state):
 		if not recipients:
 			return
 
-		send_email = _has_outgoing_email_account()
+		send_email = channels["email"] and _has_outgoing_email_account()
 		for lang, users in _group_by_language(recipients).items():
 			with _language(lang):
 				subject, message = _render_notification(doc, state)
-				_create_desk_notification(doc, users, subject, message)
+				if channels["bell"]:
+					_create_desk_notification(doc, users, subject, message)
 				if send_email:
 					frappe.sendmail(
 						recipients=users,
