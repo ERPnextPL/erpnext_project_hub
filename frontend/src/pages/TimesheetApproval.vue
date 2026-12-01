@@ -186,7 +186,7 @@ function setAllBillable(value) {
 }
 
 // Mark every entry of the selected timesheets (not the ones that were not sent yet).
-async function setSelectedBillable(value) {
+async function setSelectedBillable(value = true) {
 	if (!selectedNames.value.length || actionLoading.value) return;
 	actionLoading.value = true;
 	failures.value = [];
@@ -501,7 +501,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", closeOnEscape));
 
 			<div v-if="selectedNames.length && !isRejected" class="sticky bottom-4 z-10 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white/95 p-3 pl-16 shadow-xl backdrop-blur">
 				<span class="text-sm font-medium text-slate-700">{{ translate("Selected: {0}", [selectedNames.length]) }}</span>
-				<div class="flex flex-wrap gap-2"><button type="button" class="hub-button-secondary" :disabled="actionLoading" @click="setSelectedBillable(true)">{{ translate("Mark billable") }}</button><button type="button" class="hub-button-secondary" :disabled="actionLoading" @click="setSelectedBillable(false)">{{ translate("Clear billable") }}</button><button type="button" class="hub-button-secondary" :disabled="actionLoading" @click="openRejectDialog(selectedNames)">{{ translate("Reject") }}</button><button type="button" class="hub-button-primary" :disabled="actionLoading" @click="approve(selectedNames)">{{ translate("Approve selected") }}</button></div>
+				<div class="flex flex-wrap gap-2"><button type="button" class="hub-button-secondary" :disabled="actionLoading" @click="setSelectedBillable(true)">{{ translate("Mark billable") }}</button><button type="button" class="hub-button-secondary" :disabled="actionLoading" @click="openRejectDialog(selectedNames)">{{ translate("Reject") }}</button><button type="button" class="hub-button-primary" :disabled="actionLoading" @click="approve(selectedNames)">{{ translate("Approve selected") }}</button></div>
 			</div>
 		</main>
 
