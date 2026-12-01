@@ -572,6 +572,48 @@ def _has_any_role(roles, user: str | None = None) -> bool:
 # what other apps call instead of submitting a timesheet themselves.
 
 
+def _pending_timesheet_to_decide(timesheet: str):
+	doc = frappe.get_doc(DOCTYPE, timesheet)
+	doc.check_permission("read")
+	if doc.docstatus != 0 or doc.get(STATE_FIELD) != PENDING:
+		frappe.throw(_("Only a timesheet waiting for approval can be approved."))
+	if not may_decide(doc):
+		frappe.throw(_("You are not the assigned reviewer for this timesheet."), frappe.PermissionError)
+	return doc
+
+
+def _store_billable(doc, billable: dict):
+	"""Set Is Billable on time log rows of ``doc`` (row name -> 0 or 1) and save it if that changed anything."""
+	rows = {row.name: row for row in doc.time_logs}
+	unknown = [name for name in billable if name not in rows]
+	if unknown:
+		frappe.throw(_("These time entries do not belong to this timesheet: {0}").format(", ".join(unknown)))
+	flags = {}
+	for row_name, value in billable.items():
+		if isinstance(value, bool):
+			value = int(value)
+		if isinstance(value, str) and value.strip() in ("0", "1"):
+			value = int(value)
+		if value not in (0, 1) or isinstance(value, float):
+			frappe.throw(_("Invalid billable entries"))
+		flags[row_name] = value
+	changed = False
+	for row_name, value in flags.items():
+		if cint(rows[row_name].is_billable) != value:
+			rows[row_name].is_billable = value
+			changed = True
+	if changed:
+		# a regular save recalculates the billable totals and keeps the version history
+		doc.save()
+		doc = frappe.get_doc(DOCTYPE, doc.name)
+	return doc
+
+
+def set_billable(timesheet: str, billable: dict):
+	"""Store the approver's billable decision on a timesheet waiting for approval, without deciding on it."""
+	return _store_billable(_pending_timesheet_to_decide(timesheet), billable or {})
+
+
 def approve_timesheet(timesheet: str, billable: dict | None = None):
 	"""Approve a timesheet waiting for approval, which submits it. Returns the document.
 
@@ -580,36 +622,9 @@ def approve_timesheet(timesheet: str, billable: dict | None = None):
 	"""
 	from frappe.model.workflow import apply_workflow
 
-	doc = frappe.get_doc(DOCTYPE, timesheet)
-	doc.check_permission("read")
-	if doc.docstatus != 0 or doc.get(STATE_FIELD) != PENDING:
-		frappe.throw(_("Only a timesheet waiting for approval can be approved."))
-	if not may_decide(doc):
-		frappe.throw(_("You are not the assigned reviewer for this timesheet."), frappe.PermissionError)
-
+	doc = _pending_timesheet_to_decide(timesheet)
 	if billable:
-		rows = {row.name: row for row in doc.time_logs}
-		unknown = [name for name in billable if name not in rows]
-		if unknown:
-			frappe.throw(_("These time entries do not belong to this timesheet: {0}").format(", ".join(unknown)))
-		flags = {}
-		for row_name, value in billable.items():
-			if isinstance(value, bool):
-				value = int(value)
-			if isinstance(value, str) and value.strip() in ("0", "1"):
-				value = int(value)
-			if value not in (0, 1) or isinstance(value, float):
-				frappe.throw(_("Invalid billable entries"))
-			flags[row_name] = value
-		changed = False
-		for row_name, value in flags.items():
-			if cint(rows[row_name].is_billable) != value:
-				rows[row_name].is_billable = value
-				changed = True
-		if changed:
-			# a regular save recalculates the billable totals and keeps the version history
-			doc.save()
-			doc = frappe.get_doc(DOCTYPE, timesheet)
+		doc = _store_billable(doc, billable)
 
 	return apply_workflow(doc, APPROVE)
 

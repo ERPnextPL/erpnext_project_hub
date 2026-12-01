@@ -2258,6 +2258,29 @@ def approve_timesheet_for_project_manager(timesheet: str, billable: str | dict |
 	return {"name": doc.name, "workflow_state": doc.workflow_state, "total_hours": doc.total_hours}
 
 
+@frappe.whitelist(methods=["POST"])
+def set_timesheet_billable(timesheet: str, billable: str | dict):
+	"""Save which time entries of a pending timesheet are billable, without approving it.
+
+	``billable`` (JSON, row name -> 0/1). Returns the resulting flags of every entry.
+	"""
+	require_project_hub_access()
+	if not timesheet:
+		frappe.throw(_("Timesheet is required"))
+
+	if isinstance(billable, str):
+		billable = frappe.parse_json(billable) if billable.strip() else None
+	if not isinstance(billable, dict):
+		frappe.throw(_("Invalid billable entries"))
+
+	doc = timesheet_approval.set_billable(timesheet, billable)
+	return {
+		"name": doc.name,
+		"billable_hours": sum(flt(log.hours) for log in doc.time_logs if cint(log.is_billable)),
+		"entries": {log.name: cint(log.is_billable) for log in doc.time_logs},
+	}
+
+
 @frappe.whitelist()
 def create_timelog(
 	task: str,

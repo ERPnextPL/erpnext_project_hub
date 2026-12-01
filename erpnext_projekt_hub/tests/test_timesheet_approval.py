@@ -784,6 +784,26 @@ class TestTimesheetApproval(FrappeTestCase):
 		self.assertEqual(frappe.db.get_value("Timesheet Detail", row, "is_billable"), 0)
 		self.assertEqual(self.state().docstatus, 1)
 
+	def test_set_billable_saves_without_approving(self):
+		act(EMPLOYEE, self.timesheet, approval.SEND_FOR_APPROVAL)
+		frappe.set_user(APPROVER)
+		row = frappe.get_doc("Timesheet", self.timesheet).time_logs[0].name
+
+		approval.set_billable(self.timesheet, {row: 0})
+		self.assertEqual(frappe.db.get_value("Timesheet Detail", row, "is_billable"), 0)
+		approval.set_billable(self.timesheet, {row: 1})
+
+		self.assertEqual(frappe.db.get_value("Timesheet Detail", row, "is_billable"), 1)
+		state = self.state()
+		self.assertEqual((state.workflow_state, state.docstatus), (approval.PENDING, 0))
+
+	def test_set_billable_refuses_who_may_not_decide(self):
+		act(EMPLOYEE, self.timesheet, approval.SEND_FOR_APPROVAL)
+		row = frappe.get_doc("Timesheet", self.timesheet).time_logs[0].name
+		frappe.set_user(EMPLOYEE)
+		with self.assertRaises(frappe.PermissionError):
+			approval.set_billable(self.timesheet, {row: 0})
+
 	def test_approve_timesheet_refuses_bad_billable_entries(self):
 		act(EMPLOYEE, self.timesheet, approval.SEND_FOR_APPROVAL)
 		frappe.set_user(APPROVER)

@@ -71,6 +71,13 @@ export const useTimesheetApprovalStore = defineStore("timesheetApproval", () => 
 		});
 	}
 
+	async function setBillable(timesheet, billable) {
+		return apiCall("erpnext_projekt_hub.api.project_hub.set_timesheet_billable", {
+			timesheet,
+			billable: JSON.stringify(billable),
+		});
+	}
+
 	async function reject(timesheet, reason) {
 		return apiCall("erpnext_projekt_hub.timesheet_approval.reject_timesheet", {
 			timesheet,
@@ -89,6 +96,7 @@ export const useTimesheetApprovalStore = defineStore("timesheetApproval", () => 
 		error,
 		fetchQueue,
 		approve,
+		setBillable,
 		reject,
 	};
 });

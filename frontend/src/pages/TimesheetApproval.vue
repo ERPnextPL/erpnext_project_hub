@@ -6,6 +6,7 @@ import {
 	CheckCircle2,
 	ChevronRight,
 	ClipboardCheck,
+	ExternalLink,
 	Filter,
 	RefreshCw,
 	Search,
@@ -24,6 +25,7 @@ const selectedNames = ref([]);
 const selectedItem = ref(null);
 // approver's billable choice per time entry of the open timesheet
 const billableChoice = reactive({});
+const billableSaving = ref(false);
 const rejectDialogOpen = ref(false);
 const rejectReason = ref("");
 const rejectTargets = ref([]);
@@ -123,10 +125,75 @@ function detailBillablePayload() {
 	);
 }
 
+function resetBillableChoice(item) {
+	Object.keys(billableChoice).forEach((key) => delete billableChoice[key]);
+	item.entries.forEach((entry) => {
+		billableChoice[entry.name] = Boolean(Number(entry.is_billable));
+	});
+}
+
+// Store the billable flags on the timesheet right away (it stays pending), so leaving
+// the panel without deciding does not lose them.
+async function applyBillable(item, flags) {
+	const result = await store.setBillable(item.name, flags);
+	item.entries.forEach((entry) => {
+		if (entry.name in result.entries) entry.is_billable = result.entries[entry.name];
+	});
+	item.billable_hours = result.billable_hours;
+}
+
+async function saveDetailBillable(flags) {
+	const item = selectedItem.value;
+	if (!item) return;
+	billableSaving.value = true;
+	try {
+		await applyBillable(item, flags);
+	} catch (error) {
+		frappe.show_alert({ message: error.message, indicator: "red" });
+	} finally {
+		billableSaving.value = false;
+		// show what is really stored, also after a failure
+		if (selectedItem.value === item) resetBillableChoice(item);
+	}
+}
+
+function setEntryBillable(entry, checked) {
+	billableChoice[entry.name] = checked;
+	return saveDetailBillable({ [entry.name]: checked ? 1 : 0 });
+}
+
 function setAllBillable(value) {
-	selectedItem.value?.entries.forEach((entry) => {
+	const entries = selectedItem.value?.entries || [];
+	entries.forEach((entry) => {
 		billableChoice[entry.name] = value;
 	});
+	return saveDetailBillable(Object.fromEntries(entries.map((entry) => [entry.name, value ? 1 : 0])));
+}
+
+// Mark every entry of the selected timesheets (not the ones that were not sent yet).
+async function setSelectedBillable(value) {
+	if (!selectedNames.value.length || actionLoading.value) return;
+	actionLoading.value = true;
+	failures.value = [];
+	const names = [...selectedNames.value];
+	const labels = new Map(names.map((name) => [name, describe(name)]));
+	try {
+		const { done, failed } = await decideEach(names, (name) => {
+			const item = store.items.find((entry) => entry.name === name);
+			if (!item) return Promise.reject(new Error(translate("Timesheet not found")));
+			return applyBillable(item, Object.fromEntries(item.entries.map((entry) => [entry.name, value ? 1 : 0])));
+		});
+		if (done.length) {
+			frappe.show_alert({
+				message: value ? translate("Entries marked as billable") : translate("Billable mark cleared"),
+				indicator: "green",
+			});
+		}
+		attempted.value = names.length;
+		failures.value = failed.map((failure) => ({ ...failure, label: labels.get(failure.name) }));
+	} finally {
+		actionLoading.value = false;
+	}
 }
 
 watch(selectedItem, (item) => {
@@ -348,7 +415,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", closeOnEscape));
 					<table class="w-full text-left text-sm">
 						<thead class="border-b border-slate-100 text-xs uppercase tracking-wide text-slate-500">
 							<tr>
-								<th class="w-12 px-4 py-3"><input type="checkbox" :checked="group.items.every((item) => selectedNames.includes(item.name))" @change="group.items.forEach((item) => selectedNames.includes(item.name) !== $event.target.checked && toggleSelected(item.name))" /></th>
+								<th class="w-12 px-4 py-3"><input type="checkbox" class="hub-checkbox" :checked="group.items.every((item) => selectedNames.includes(item.name))" @change="group.items.forEach((item) => selectedNames.includes(item.name) !== $event.target.checked && toggleSelected(item.name))" /></th>
 								<th class="px-3 py-3">{{ translate("Employee") }}</th>
 								<th class="px-3 py-3">{{ translate("Period") }}</th>
 								<th class="px-3 py-3">{{ translate("Hours") }}</th>
@@ -360,7 +427,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", closeOnEscape));
 						</thead>
 						<tbody class="divide-y divide-slate-100">
 							<tr v-for="item in group.items" :key="item.name" class="cursor-pointer hover:bg-orange-50/50" :class="selectedNames.includes(item.name) ? 'bg-orange-50' : ''" @click="openDetails(item)">
-								<td class="px-4 py-4" @click.stop><input type="checkbox" :checked="selectedNames.includes(item.name)" @change="toggleSelected(item.name)" /></td>
+								<td class="px-4 py-4" @click.stop><input type="checkbox" class="hub-checkbox" :checked="selectedNames.includes(item.name)" @change="toggleSelected(item.name)" /></td>
 								<td class="px-3 py-4"><div class="flex items-center gap-2"><UserRound class="h-4 w-4 text-slate-400" /><span class="font-medium text-slate-800">{{ item.employee_name || item.employee || translate("Unknown employee") }}</span></div></td>
 								<td class="px-3 py-4 text-slate-600">{{ formatPeriod(item) }}</td>
 								<td class="px-3 py-4 font-semibold text-slate-900">{{ formatHours(item.total_hours) }} h</td>
@@ -374,7 +441,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", closeOnEscape));
 				</div>
 				<div class="divide-y divide-slate-100 md:hidden">
 					<button v-for="item in group.items" :key="item.name" type="button" class="flex w-full items-center gap-3 p-4 text-left hover:bg-orange-50/50" @click="openDetails(item)">
-						<input type="checkbox" :checked="selectedNames.includes(item.name)" @click.stop @change="toggleSelected(item.name)" />
+						<input type="checkbox" class="hub-checkbox" :checked="selectedNames.includes(item.name)" @click.stop @change="toggleSelected(item.name)" />
 						<div class="min-w-0 flex-1"><p class="truncate font-medium text-slate-800">{{ item.employee_name || item.employee }}</p><p class="mt-1 text-xs text-slate-500">{{ formatPeriod(item) }} · {{ translate("Entries: {0}", [item.entries.length]) }} · {{ translate("Billable") }}: {{ formatHours(item.billable_hours) }} h</p></div>
 						<div class="text-right"><p class="font-semibold text-slate-900">{{ formatHours(item.total_hours) }} h</p><p class="text-xs text-slate-500">{{ formatDateTime(item.approval_requested_on) }}</p></div>
 						<ChevronRight class="h-4 w-4 shrink-0 text-slate-400" />
@@ -384,14 +451,14 @@ onBeforeUnmount(() => window.removeEventListener("keydown", closeOnEscape));
 
 			<div v-if="selectedNames.length" class="sticky bottom-4 z-10 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white/95 p-3 pl-16 shadow-xl backdrop-blur">
 				<span class="text-sm font-medium text-slate-700">{{ translate("Selected: {0}", [selectedNames.length]) }}</span>
-				<div class="flex gap-2"><button type="button" class="hub-button-secondary" :disabled="actionLoading" @click="openRejectDialog(selectedNames)">{{ translate("Reject") }}</button><button type="button" class="hub-button-primary" :disabled="actionLoading" @click="approve(selectedNames)">{{ translate("Approve selected") }}</button></div>
+				<div class="flex flex-wrap gap-2"><button type="button" class="hub-button-secondary" :disabled="actionLoading" @click="setSelectedBillable(true)">{{ translate("Mark billable") }}</button><button type="button" class="hub-button-secondary" :disabled="actionLoading" @click="setSelectedBillable(false)">{{ translate("Clear billable") }}</button><button type="button" class="hub-button-secondary" :disabled="actionLoading" @click="openRejectDialog(selectedNames)">{{ translate("Reject") }}</button><button type="button" class="hub-button-primary" :disabled="actionLoading" @click="approve(selectedNames)">{{ translate("Approve selected") }}</button></div>
 			</div>
 		</main>
 
 		<div v-if="selectedItem" class="fixed inset-0 z-40 bg-slate-900/30" @click="closeDetails">
 			<aside class="absolute right-0 top-0 flex h-full w-full max-w-xl flex-col bg-white shadow-2xl" @click.stop>
-				<div class="flex items-start justify-between border-b border-slate-200 p-5"><div><p class="text-xs font-semibold uppercase tracking-wide text-orange-600">{{ translate("Pending approval") }}</p><h2 class="mt-1 text-lg font-semibold text-slate-900">{{ selectedItem.employee_name || selectedItem.employee }}</h2><p class="mt-1 text-sm text-slate-500">{{ projectNames(selectedItem) }} · {{ formatPeriod(selectedItem) }}</p></div><button type="button" class="rounded-lg p-2 text-slate-500 hover:bg-slate-100" @click="closeDetails"><X class="h-5 w-5" /></button></div>
-				<div class="flex-1 space-y-5 overflow-y-auto p-5"><div class="grid grid-cols-2 gap-3"><div class="rounded-xl bg-slate-50 p-3"><p class="text-xs text-slate-500">{{ translate("Total hours") }}</p><p class="mt-1 text-2xl font-bold text-slate-900">{{ formatHours(selectedItem.total_hours) }} h</p></div><div class="rounded-xl bg-slate-50 p-3"><p class="text-xs text-slate-500">{{ translate("Sent on") }}</p><p class="mt-1 text-sm font-semibold text-slate-900">{{ formatDateTime(selectedItem.approval_requested_on) }}</p></div></div><div class="space-y-3"><div class="flex items-center justify-between gap-2"><h3 class="text-sm font-semibold text-slate-800">{{ translate("Time entries") }}</h3><div class="flex items-center gap-2 text-xs"><span class="text-slate-500">{{ translate("Billable") }}: {{ formatHours(detailBillableHours) }} h</span><button type="button" class="text-orange-600 hover:underline" @click="setAllBillable(true)">{{ translate("Mark all billable") }}</button><button type="button" class="text-slate-500 hover:underline" @click="setAllBillable(false)">{{ translate("Clear all") }}</button></div></div><div v-for="entry in selectedItem.entries" :key="entry.name" class="rounded-xl border border-slate-200 p-3"><div class="flex items-start justify-between gap-3"><div class="min-w-0 [overflow-wrap:anywhere]"><p class="font-medium text-slate-800">{{ entry.task_subject || translate("No task") }}</p><p class="mt-1 text-xs text-slate-500">{{ entry.project_name || translate("No project") }} · {{ entry.activity_type || translate("No activity") }}</p></div><span class="shrink-0 font-semibold text-slate-900">{{ formatHours(entry.hours) }} h</span></div><p class="mt-2 text-xs text-slate-500">{{ formatDateTime(entry.from_time) }} – {{ formatDateTime(entry.to_time) }}</p><label class="mt-2 flex cursor-pointer items-center gap-2 text-sm text-slate-700"><input v-model="billableChoice[entry.name]" type="checkbox" class="rounded border-slate-300 text-orange-600" />{{ translate("Billable") }}</label><p v-if="entry.description" class="mt-2 whitespace-pre-wrap text-sm text-slate-700 [overflow-wrap:anywhere]">{{ entry.description }}</p></div></div></div>
+				<div class="flex items-start justify-between border-b border-slate-200 p-5"><div><p class="text-xs font-semibold uppercase tracking-wide text-orange-600">{{ translate("Pending approval") }}</p><h2 class="mt-1 text-lg font-semibold text-slate-900">{{ selectedItem.employee_name || selectedItem.employee }}</h2><p class="mt-1 text-sm text-slate-500">{{ projectNames(selectedItem) }} · {{ formatPeriod(selectedItem) }}</p></div><div class="flex shrink-0 items-center gap-1"><a :href="`/app/timesheet/${encodeURIComponent(selectedItem.name)}`" target="_blank" rel="noopener noreferrer" class="flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800" :title="translate('Open the timesheet in Desk')"><ExternalLink class="h-4 w-4" /><span class="max-sm:sr-only">{{ translate("Open in Desk") }}</span></a><button type="button" class="rounded-lg p-2 text-slate-500 hover:bg-slate-100" @click="closeDetails"><X class="h-5 w-5" /></button></div></div>
+				<div class="flex-1 space-y-5 overflow-y-auto p-5"><div class="grid grid-cols-2 gap-3"><div class="rounded-xl bg-slate-50 p-3"><p class="text-xs text-slate-500">{{ translate("Total hours") }}</p><p class="mt-1 text-2xl font-bold text-slate-900">{{ formatHours(selectedItem.total_hours) }} h</p></div><div class="rounded-xl bg-slate-50 p-3"><p class="text-xs text-slate-500">{{ translate("Sent on") }}</p><p class="mt-1 text-sm font-semibold text-slate-900">{{ formatDateTime(selectedItem.approval_requested_on) }}</p></div></div><div class="space-y-3"><div class="flex items-center justify-between gap-2"><h3 class="text-sm font-semibold text-slate-800">{{ translate("Time entries") }}</h3><div class="flex items-center gap-2 text-xs"><span class="text-slate-500">{{ translate("Billable") }}: {{ formatHours(detailBillableHours) }} h</span><button type="button" class="text-orange-600 hover:underline" @click="setAllBillable(true)" :disabled="billableSaving">{{ translate("Mark all billable") }}</button><button type="button" class="text-slate-500 hover:underline" @click="setAllBillable(false)" :disabled="billableSaving">{{ translate("Clear all") }}</button></div></div><div v-for="entry in selectedItem.entries" :key="entry.name" class="rounded-xl border border-slate-200 p-3"><div class="flex items-start justify-between gap-3"><div class="min-w-0 [overflow-wrap:anywhere]"><p class="font-medium text-slate-800">{{ entry.task_subject || translate("No task") }}</p><p class="mt-1 text-xs text-slate-500">{{ entry.project_name || translate("No project") }} · {{ entry.activity_type || translate("No activity") }}</p></div><span class="shrink-0 font-semibold text-slate-900">{{ formatHours(entry.hours) }} h</span></div><p class="mt-2 text-xs text-slate-500">{{ formatDateTime(entry.from_time) }} – {{ formatDateTime(entry.to_time) }}</p><label class="mt-2 flex cursor-pointer items-center gap-2 text-sm text-slate-700"><input type="checkbox" class="hub-checkbox" :checked="billableChoice[entry.name]" :disabled="billableSaving" @change="setEntryBillable(entry, $event.target.checked)" />{{ translate("Billable") }}</label><p v-if="entry.description" class="mt-2 whitespace-pre-wrap text-sm text-slate-700 [overflow-wrap:anywhere]">{{ entry.description }}</p></div></div></div>
 				<div class="flex gap-2 border-t border-slate-200 p-5"><button type="button" class="hub-button-secondary flex-1" :disabled="actionLoading" @click="openRejectDialog([selectedItem.name])">{{ translate("Reject") }}</button><button type="button" class="hub-button-primary flex-1" :disabled="actionLoading" @click="approve([selectedItem.name], detailBillablePayload())">{{ translate("Approve") }}</button></div>
 			</aside>
 		</div>
@@ -406,6 +473,11 @@ onBeforeUnmount(() => window.removeEventListener("keydown", closeOnEscape));
 <style scoped>
 .hub-input {
 	@apply w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 outline-none transition focus:border-orange-500 focus:ring-2 focus:ring-orange-100;
+}
+
+/* Visible frame in light and dark; checked boxes take the orange accent. */
+.hub-checkbox {
+	@apply h-4 w-4 shrink-0 cursor-pointer rounded border-slate-400 text-orange-600 focus:ring-2 focus:ring-orange-500 focus:ring-offset-0 disabled:cursor-not-allowed disabled:opacity-50;
 }
 
 .hub-button-primary,
