@@ -64,9 +64,10 @@ export const useTimesheetApprovalStore = defineStore("timesheetApproval", () => 
 		}
 	}
 
-	async function approve(timesheet) {
+	async function approve(timesheet, billable = null) {
 		return apiCall("erpnext_projekt_hub.api.project_hub.approve_timesheet_for_project_manager", {
 			timesheet,
+			billable: billable && Object.keys(billable).length ? JSON.stringify(billable) : "",
 		});
 	}
 

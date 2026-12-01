@@ -2231,6 +2231,7 @@ def _approval_queue_item(doc, labels: dict) -> dict:
 		"start_date": doc.start_date,
 		"end_date": doc.end_date,
 		"total_hours": doc.total_hours,
+		"billable_hours": sum(flt(log.hours) for log in doc.time_logs if cint(log.is_billable)),
 		"approval_requested_on": doc.approval_requested_on,
 		"projects": list(projects.values()),
 		"entries": entries,
@@ -2239,13 +2240,21 @@ def _approval_queue_item(doc, labels: dict) -> dict:
 
 
 @frappe.whitelist(methods=["POST"])
-def approve_timesheet_for_project_manager(timesheet: str):
-	"""Approve a pending timesheet for the assigned project manager."""
+def approve_timesheet_for_project_manager(timesheet: str, billable: str | dict | None = None):
+	"""Approve a pending timesheet for the assigned project manager.
+
+	``billable`` (JSON, row name -> 0/1) sets whether each time entry is billable.
+	"""
 	require_project_hub_access()
 	if not timesheet:
 		frappe.throw(_("Timesheet is required"))
 
-	doc = timesheet_approval.approve_timesheet(timesheet)
+	if isinstance(billable, str):
+		billable = frappe.parse_json(billable) if billable.strip() else None
+	if billable is not None and not isinstance(billable, dict):
+		frappe.throw(_("Invalid billable entries"))
+
+	doc = timesheet_approval.approve_timesheet(timesheet, billable)
 	return {"name": doc.name, "workflow_state": doc.workflow_state, "total_hours": doc.total_hours}
 
 
