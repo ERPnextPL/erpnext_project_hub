@@ -784,6 +784,18 @@ class TestTimesheetApproval(FrappeTestCase):
 		self.assertEqual(frappe.db.get_value("Timesheet Detail", row, "is_billable"), 0)
 		self.assertEqual(self.state().docstatus, 1)
 
+	def test_rejected_view_lists_rejected_timesheets_with_reason(self):
+		self.send_and_reject()
+		frappe.set_user(APPROVER)
+
+		pending = get_timesheets_to_approve(project=self.task.project)
+		rejected = get_timesheets_to_approve(project=self.task.project, state="rejected")
+
+		self.assertEqual(pending["items"], [])
+		self.assertEqual([item["name"] for item in rejected["items"]], [self.timesheet])
+		self.assertTrue(rejected["items"][0]["rejection_reason"])
+		self.assertEqual((rejected["counts"]["rejected"], pending["counts"]["rejected"]), (1, 1))
+
 	def test_set_billable_saves_without_approving(self):
 		act(EMPLOYEE, self.timesheet, approval.SEND_FOR_APPROVAL)
 		frappe.set_user(APPROVER)

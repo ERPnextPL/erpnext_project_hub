@@ -43,6 +43,7 @@ export const useTimesheetApprovalStore = defineStore("timesheetApproval", () => 
 	const total = ref(0);
 	const totalHours = ref(0);
 	const hasMore = ref(false);
+	const counts = ref({ pending: 0, rejected: 0 });
 	const loading = ref(false);
 	const error = ref("");
 
@@ -57,6 +58,7 @@ export const useTimesheetApprovalStore = defineStore("timesheetApproval", () => 
 			total.value = data?.total || 0;
 			totalHours.value = data?.total_hours || 0;
 			hasMore.value = Boolean(data?.has_more);
+			counts.value = { pending: 0, rejected: 0, ...(data?.counts || {}) };
 		} catch (err) {
 			error.value = err.message || translate("Failed to load approval queue");
 		} finally {
@@ -92,6 +94,7 @@ export const useTimesheetApprovalStore = defineStore("timesheetApproval", () => 
 		total,
 		totalHours,
 		hasMore,
+		counts,
 		loading,
 		error,
 		fetchQueue,
