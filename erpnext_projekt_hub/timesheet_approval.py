@@ -588,14 +588,28 @@ def approve_timesheet(timesheet: str, billable: dict | None = None):
 		frappe.throw(_("You are not the assigned reviewer for this timesheet."), frappe.PermissionError)
 
 	if billable:
-		rows = {row.name for row in doc.time_logs}
+		rows = {row.name: row for row in doc.time_logs}
 		unknown = [name for name in billable if name not in rows]
 		if unknown:
 			frappe.throw(_("These time entries do not belong to this timesheet: {0}").format(", ".join(unknown)))
-		# stored first: the workflow action reloads the document from the database
+		flags = {}
 		for row_name, value in billable.items():
-			frappe.db.set_value("Timesheet Detail", row_name, "is_billable", cint(value), update_modified=False)
-		doc = frappe.get_doc(DOCTYPE, timesheet)
+			if isinstance(value, bool):
+				value = int(value)
+			if isinstance(value, str) and value.strip() in ("0", "1"):
+				value = int(value)
+			if value not in (0, 1) or isinstance(value, float):
+				frappe.throw(_("Invalid billable entries"))
+			flags[row_name] = value
+		changed = False
+		for row_name, value in flags.items():
+			if cint(rows[row_name].is_billable) != value:
+				rows[row_name].is_billable = value
+				changed = True
+		if changed:
+			# a regular save recalculates the billable totals and keeps the version history
+			doc.save()
+			doc = frappe.get_doc(DOCTYPE, timesheet)
 
 	return apply_workflow(doc, APPROVE)
 

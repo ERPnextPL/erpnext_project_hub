@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import {
 	AlertCircle,
 	Briefcase,
@@ -129,7 +129,15 @@ function setAllBillable(value) {
 	});
 }
 
+watch(selectedItem, (item) => {
+	if (!item) return;
+	item.entries.forEach((entry) => {
+		if (!(entry.name in billableChoice)) billableChoice[entry.name] = Boolean(Number(entry.is_billable));
+	});
+});
+
 function closeDetails() {
+	Object.keys(billableChoice).forEach((key) => delete billableChoice[key]);
 	selectedItem.value = null;
 }
 
