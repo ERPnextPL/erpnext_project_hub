@@ -43,6 +43,7 @@ export const useTimesheetApprovalStore = defineStore("timesheetApproval", () => 
 	const total = ref(0);
 	const totalHours = ref(0);
 	const hasMore = ref(false);
+	const counts = ref({ pending: 0, rejected: 0 });
 	const loading = ref(false);
 	const error = ref("");
 
@@ -57,6 +58,7 @@ export const useTimesheetApprovalStore = defineStore("timesheetApproval", () => 
 			total.value = data?.total || 0;
 			totalHours.value = data?.total_hours || 0;
 			hasMore.value = Boolean(data?.has_more);
+			counts.value = { pending: 0, rejected: 0, ...(data?.counts || {}) };
 		} catch (err) {
 			error.value = err.message || translate("Failed to load approval queue");
 		} finally {
@@ -64,9 +66,17 @@ export const useTimesheetApprovalStore = defineStore("timesheetApproval", () => 
 		}
 	}
 
-	async function approve(timesheet) {
+	async function approve(timesheet, billable = null) {
 		return apiCall("erpnext_projekt_hub.api.project_hub.approve_timesheet_for_project_manager", {
 			timesheet,
+			billable: billable && Object.keys(billable).length ? JSON.stringify(billable) : "",
+		});
+	}
+
+	async function setBillable(timesheet, billable) {
+		return apiCall("erpnext_projekt_hub.api.project_hub.set_timesheet_billable", {
+			timesheet,
+			billable: JSON.stringify(billable),
 		});
 	}
 
@@ -84,10 +94,12 @@ export const useTimesheetApprovalStore = defineStore("timesheetApproval", () => 
 		total,
 		totalHours,
 		hasMore,
+		counts,
 		loading,
 		error,
 		fetchQueue,
 		approve,
+		setBillable,
 		reject,
 	};
 });

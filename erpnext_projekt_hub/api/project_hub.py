@@ -2125,8 +2125,11 @@ def get_timesheets_to_approve(
 	end_date: str | None = None,
 	search: str | None = None,
 	limit: int | str = 200,
+	state: str = "pending",
 ):
-	"""Return the pending timesheets the current user may decide on.
+	"""Return the pending (or, with ``state="rejected"``, the rejected) timesheets the current user may decide on.
+
+	``counts`` holds the size of both queues, unfiltered, for the tabs of the page.
 
 	``projects`` and ``employees`` are the filter options of the whole queue. The
 	filters then narrow it; ``total`` and ``total_hours`` count every match, ``items``
@@ -2134,28 +2137,39 @@ def get_timesheets_to_approve(
 	"""
 	require_project_hub_access()
 	if not timesheet_approval.can_review():
-		return {"items": [], "total": 0, "total_hours": 0, "projects": [], "employees": []}
+		return {"items": [], "total": 0, "total_hours": 0, "projects": [], "employees": [], "counts": {}}
 
 	try:
 		page_length = min(max(int(limit or 200), 1), 200)
 	except (TypeError, ValueError):
 		page_length = 200
 
-	# Every pending timesheet: who may review one is only known per document, so
+	rejected_view = cstr(state).strip().lower() == "rejected"
+
+	# Every timesheet of the state: who may review one is only known per document, so
 	# paging before that check would hide older hours behind those of others.
-	names = frappe.get_list(
-		"Timesheet",
-		filters=[["workflow_state", "=", timesheet_approval.PENDING], ["docstatus", "=", 0]],
-		pluck="name",
-		order_by="approval_requested_on desc, modified desc",
-		limit_page_length=0,
-	)
+	def decidable(workflow_state, order_by):
+		names = frappe.get_list(
+			"Timesheet",
+			filters=[["workflow_state", "=", workflow_state], ["docstatus", "=", 0]],
+			pluck="name",
+			order_by=order_by,
+			limit_page_length=0,
+		)
+		docs = (frappe.get_doc("Timesheet", name) for name in names)
+		return [doc for doc in docs if timesheet_approval.may_decide(doc)]
+
+	pending_order = "approval_requested_on desc, modified desc"
+	rejected_order = "reviewed_on desc, modified desc"
+	if rejected_view:
+		docs = decidable(timesheet_approval.REJECTED, rejected_order)
+		counts = {"rejected": len(docs), "pending": len(decidable(timesheet_approval.PENDING, pending_order))}
+	else:
+		docs = decidable(timesheet_approval.PENDING, pending_order)
+		counts = {"pending": len(docs), "rejected": len(decidable(timesheet_approval.REJECTED, rejected_order))}
+
 	labels = {}
-	queue = []
-	for name in names:
-		doc = frappe.get_doc("Timesheet", name)
-		if timesheet_approval.may_decide(doc):
-			queue.append(_approval_queue_item(doc, labels))
+	queue = [_approval_queue_item(doc, labels) for doc in docs]
 
 	needle = cstr(search).strip().lower()
 	items = [
@@ -2184,6 +2198,7 @@ def get_timesheets_to_approve(
 		"projects": list(project_options.values()),
 		"employees": list(employee_options.values()),
 		"has_more": len(items) > page_length,
+		"counts": counts,
 	}
 
 
@@ -2231,7 +2246,11 @@ def _approval_queue_item(doc, labels: dict) -> dict:
 		"start_date": doc.start_date,
 		"end_date": doc.end_date,
 		"total_hours": doc.total_hours,
+		"billable_hours": sum(flt(log.hours) for log in doc.time_logs if cint(log.is_billable)),
 		"approval_requested_on": doc.approval_requested_on,
+		"rejection_reason": doc.get("rejection_reason"),
+		"reviewed_on": doc.get("reviewed_on"),
+		"reviewed_by_name": frappe.utils.get_fullname(doc.reviewed_by) if doc.get("reviewed_by") else None,
 		"projects": list(projects.values()),
 		"entries": entries,
 		"search_text": " ".join(cstr(part) for part in search_parts if part).lower(),
@@ -2239,14 +2258,45 @@ def _approval_queue_item(doc, labels: dict) -> dict:
 
 
 @frappe.whitelist(methods=["POST"])
-def approve_timesheet_for_project_manager(timesheet: str):
-	"""Approve a pending timesheet for the assigned project manager."""
+def approve_timesheet_for_project_manager(timesheet: str, billable: str | dict | None = None):
+	"""Approve a pending timesheet for the assigned project manager.
+
+	``billable`` (JSON, row name -> 0/1) sets whether each time entry is billable.
+	"""
 	require_project_hub_access()
 	if not timesheet:
 		frappe.throw(_("Timesheet is required"))
 
-	doc = timesheet_approval.approve_timesheet(timesheet)
+	if isinstance(billable, str):
+		billable = frappe.parse_json(billable) if billable.strip() else None
+	if billable is not None and not isinstance(billable, dict):
+		frappe.throw(_("Invalid billable entries"))
+
+	doc = timesheet_approval.approve_timesheet(timesheet, billable)
 	return {"name": doc.name, "workflow_state": doc.workflow_state, "total_hours": doc.total_hours}
+
+
+@frappe.whitelist(methods=["POST"])
+def set_timesheet_billable(timesheet: str, billable: str | dict):
+	"""Save which time entries of a pending timesheet are billable, without approving it.
+
+	``billable`` (JSON, row name -> 0/1). Returns the resulting flags of every entry.
+	"""
+	require_project_hub_access()
+	if not timesheet:
+		frappe.throw(_("Timesheet is required"))
+
+	if isinstance(billable, str):
+		billable = frappe.parse_json(billable) if billable.strip() else None
+	if not isinstance(billable, dict):
+		frappe.throw(_("Invalid billable entries"))
+
+	doc = timesheet_approval.set_billable(timesheet, billable)
+	return {
+		"name": doc.name,
+		"billable_hours": sum(flt(log.hours) for log in doc.time_logs if cint(log.is_billable)),
+		"entries": {log.name: cint(log.is_billable) for log in doc.time_logs},
+	}
 
 
 @frappe.whitelist()

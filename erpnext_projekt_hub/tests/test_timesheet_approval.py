@@ -774,6 +774,60 @@ class TestTimesheetApproval(FrappeTestCase):
 			(state.workflow_state, state.docstatus, state.status), (approval.APPROVED, 1, "Submitted")
 		)
 
+	def test_approve_timesheet_stores_billable_decision(self):
+		act(EMPLOYEE, self.timesheet, approval.SEND_FOR_APPROVAL)
+		frappe.set_user(APPROVER)
+		row = frappe.get_doc("Timesheet", self.timesheet).time_logs[0].name
+
+		approval.approve_timesheet(self.timesheet, {row: 0})
+
+		self.assertEqual(frappe.db.get_value("Timesheet Detail", row, "is_billable"), 0)
+		self.assertEqual(self.state().docstatus, 1)
+
+	def test_rejected_view_lists_rejected_timesheets_with_reason(self):
+		self.send_and_reject()
+		frappe.set_user(APPROVER)
+
+		pending = get_timesheets_to_approve(project=self.task.project)
+		rejected = get_timesheets_to_approve(project=self.task.project, state="rejected")
+
+		self.assertEqual(pending["items"], [])
+		self.assertEqual([item["name"] for item in rejected["items"]], [self.timesheet])
+		self.assertTrue(rejected["items"][0]["rejection_reason"])
+		self.assertEqual((rejected["counts"]["rejected"], pending["counts"]["rejected"]), (1, 1))
+
+	def test_set_billable_saves_without_approving(self):
+		act(EMPLOYEE, self.timesheet, approval.SEND_FOR_APPROVAL)
+		frappe.set_user(APPROVER)
+		row = frappe.get_doc("Timesheet", self.timesheet).time_logs[0].name
+
+		approval.set_billable(self.timesheet, {row: 0})
+		self.assertEqual(frappe.db.get_value("Timesheet Detail", row, "is_billable"), 0)
+		approval.set_billable(self.timesheet, {row: 1})
+
+		self.assertEqual(frappe.db.get_value("Timesheet Detail", row, "is_billable"), 1)
+		state = self.state()
+		self.assertEqual((state.workflow_state, state.docstatus), (approval.PENDING, 0))
+
+	def test_set_billable_refuses_who_may_not_decide(self):
+		act(EMPLOYEE, self.timesheet, approval.SEND_FOR_APPROVAL)
+		row = frappe.get_doc("Timesheet", self.timesheet).time_logs[0].name
+		frappe.set_user(EMPLOYEE)
+		with self.assertRaises(frappe.PermissionError):
+			approval.set_billable(self.timesheet, {row: 0})
+
+	def test_approve_timesheet_refuses_bad_billable_entries(self):
+		act(EMPLOYEE, self.timesheet, approval.SEND_FOR_APPROVAL)
+		frappe.set_user(APPROVER)
+		row = frappe.get_doc("Timesheet", self.timesheet).time_logs[0].name
+
+		with self.assertRaises(frappe.ValidationError):
+			approval.approve_timesheet(self.timesheet, {"not-a-row": 1})
+		for bad in ("abc", None, 5, 0.5):
+			with self.assertRaises(frappe.ValidationError):
+				approval.approve_timesheet(self.timesheet, {row: bad})
+		self.assertEqual(self.state().docstatus, 0)
+
 	def test_approve_timesheet_refuses_hours_that_were_not_sent(self):
 		frappe.set_user(APPROVER)
 		with self.assertRaises(frappe.ValidationError):
