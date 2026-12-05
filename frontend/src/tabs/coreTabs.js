@@ -3,7 +3,15 @@
  * These are the default tabs available in the base version
  */
 import { registerTab } from '../tabRegistry';
-import { Folder, CheckSquare, Timer, CalendarRange } from 'lucide-vue-next';
+import { Folder, CheckSquare, Timer, CalendarRange, ClipboardCheck } from 'lucide-vue-next';
+
+// Roles that decide on other people's hours (REVIEWER_ROLES in timesheet_approval.py).
+const TIMESHEET_REVIEWER_ROLES = [
+	'Project Manager',
+	'Projects Manager',
+	'Timesheet Manager',
+	'System Manager',
+];
 
 /**
  * Register all core tabs
@@ -59,5 +67,21 @@ export function registerCoreTabs() {
 		bg: 'bg-violet-50',
 		component: () => import('../pages/WorkPlanning.vue'),
 		order: 35,
+	});
+
+	// Timesheet approval queue for project managers and authorized reviewers.
+	registerTab({
+		key: 'timesheet-approval',
+		routeName: 'TimesheetApproval',
+		path: '/project-hub/timesheet-approval',
+		labelKey: 'Approve Hours',
+		icon: ClipboardCheck,
+		color: 'text-orange-600',
+		bg: 'bg-orange-50',
+		component: () => import('../pages/TimesheetApproval.vue'),
+		order: 40,
+		// frappe.user_roles is set by www/project-hub.html; the page has no frappe.user.has_role.
+		isVisible: () =>
+			TIMESHEET_REVIEWER_ROLES.some((role) => window.frappe?.user_roles?.includes(role)),
 	});
 }
