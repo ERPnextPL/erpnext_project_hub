@@ -52,5 +52,6 @@ const title = computed(() => {
 	>
 		<component :is="state.tone === 'done' ? CheckCircle2 : Calendar" class="h-3 w-3" />
 		<span>{{ state.label }}</span>
+		<span v-if="state.tone === 'overdue'" class="font-semibold">· {{ translate("Overdue") }}</span>
 	</component>
 </template>

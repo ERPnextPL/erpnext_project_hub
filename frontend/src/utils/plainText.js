@@ -1,3 +1,11 @@
+const HTML_ENTITIES = {
+	"&": "&amp;",
+	"<": "&lt;",
+	">": "&gt;",
+	'"': "&quot;",
+	"'": "&#39;",
+};
+
 export function stripHtmlToText(value) {
 	if (!value) return "";
 
@@ -15,4 +23,11 @@ export function stripHtmlToText(value) {
 		.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ");
 
 	return withoutBlocks.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+}
+
+export function escapeHtml(value) {
+	return String(value ?? "").replace(
+		/[&<>"']/g,
+		(char) => HTML_ENTITIES[char]
+	);
 }
