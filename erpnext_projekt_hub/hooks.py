@@ -172,6 +172,9 @@ doc_events = {
 		"on_update": "erpnext_projekt_hub.events.task_events.on_task_update",
 		"on_trash": "erpnext_projekt_hub.events.task_events.on_task_trash",
 	},
+	"Notification Log": {
+		"before_insert": "erpnext_projekt_hub.events.notification_log_events.before_insert",
+	},
 	# Approval workflow: edit lock while waiting, submit/cancel only through it, notifications.
 	"Timesheet": {
 		"onload": "erpnext_projekt_hub.timesheet_approval.onload",
