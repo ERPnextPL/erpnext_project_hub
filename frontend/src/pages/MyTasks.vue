@@ -32,9 +32,9 @@ const route = useRoute();
 const store = useMyTasksStore();
 const { selectedTask } = storeToRefs(store);
 const realWindow = typeof globalThis !== "undefined" ? globalThis.window : undefined;
-const translate = (text) => {
+const translate = (text, replacements) => {
 	return typeof realWindow !== "undefined" && typeof realWindow.__ === "function"
-		? realWindow.__(text)
+		? realWindow.__(text, replacements)
 		: text;
 };
 
@@ -176,6 +176,12 @@ onMounted(async () => {
 	await Promise.all([store.fetchMetadata(), store.fetchViewerContext()]);
 	const requestedUser = Array.isArray(route.query.user) ? route.query.user[0] : route.query.user;
 	store.viewUser = store.canViewOthers && requestedUser && requestedUser !== store.sessionUser ? requestedUser : null;
+	if (requestedUser && !store.viewUser) {
+		// Not a manager, or the link names yourself: drop the ignored parameter.
+		const query = { ...(route.query || {}) };
+		delete query.user;
+		router.replace({ path: route.path, query, hash: route.hash });
+	}
 	await store.fetchProjects();
 	const restoredFilters = readFilters(route, FILTER_DEFAULTS, {
 		status: (value) => value.filter((status) => store.statuses.includes(status)),
@@ -478,6 +484,8 @@ useTaskDeepLink({
 					{{
 						store.hasActiveFilters
 							? translate("Try adjusting the search criteria")
+							: store.isViewingOther
+							? translate("{0} does not have any tasks assigned yet", [viewedUserLabel])
 							: translate("You do not have any tasks assigned yet")
 					}}
 				</p>
