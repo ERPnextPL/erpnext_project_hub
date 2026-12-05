@@ -12,6 +12,7 @@ from frappe.utils import cint, cstr, flt, getdate, today
 from erpnext_projekt_hub import request_queue, timesheet_approval
 from erpnext_projekt_hub.access import (
 	PROJEKT_HUB_ROLE,
+	can_plan_for_others,
 	get_projekt_hub_user_names,
 	require_project_hub_access,
 )
@@ -3167,6 +3168,28 @@ def get_milestone_statuses():
 # =============================================================================
 
 
+def _resolve_task_owner(user: str | None) -> str:
+	"""Return whose tasks the My Tasks view lists.
+
+	Everybody sees their own tasks; only managers may look at another user's.
+	"""
+	session_user = frappe.session.user
+	if not user or user == session_user:
+		return session_user
+	if not can_plan_for_others():
+		frappe.throw(_("You can only view your own tasks"), frappe.PermissionError)
+	if user not in get_projekt_hub_user_names():
+		frappe.throw(_("User {0} is not a Projekt HUB user").format(user), frappe.ValidationError)
+	return user
+
+
+@frappe.whitelist()
+def get_task_viewer_context():
+	"""Tell the My Tasks page whether the session user may browse other users' tasks."""
+	require_project_hub_access()
+	return {"user": frappe.session.user, "can_view_others": can_plan_for_others()}
+
+
 @frappe.whitelist()
 def get_my_tasks(
 	status: str | None = None,
@@ -3178,9 +3201,13 @@ def get_my_tasks(
 	sort_order: str = "asc",
 	limit: int = 100,
 	offset: int = 0,
+	user: str | None = None,
 ):
 	"""
 	Get all tasks assigned to the current user across all projects.
+
+	Managers (see access.can_plan_for_others) may pass ``user`` to list the tasks
+	assigned to another Projekt HUB user instead.
 
 	Args:
 		status: Filter by status (comma-separated for multiple)
@@ -3197,7 +3224,7 @@ def get_my_tasks(
 		List of tasks with project info
 	"""
 	require_project_hub_access()
-	user = frappe.session.user
+	user = _resolve_task_owner(user)
 
 	# Build filters
 	filters = []
@@ -3368,13 +3395,13 @@ def get_my_tasks(
 
 
 @frappe.whitelist()
-def get_my_tasks_projects():
+def get_my_tasks_projects(user: str | None = None):
 	"""
-	Get list of projects where current user has assigned tasks.
+	Get list of projects where current user (or, for managers, ``user``) has assigned tasks.
 	Used for project filter dropdown.
 	"""
 	require_project_hub_access()
-	user = frappe.session.user
+	user = _resolve_task_owner(user)
 
 	projects = frappe.db.sql(
 		"""

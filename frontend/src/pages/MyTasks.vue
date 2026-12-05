@@ -150,8 +150,33 @@ watch(
 	{ deep: true }
 );
 
+// Managers may look at another user's tasks; the choice lives in `?user=` so the
+// view can be shared as a link.
+const viewUserOptions = computed(() =>
+	store.users.filter((user) => user.name !== store.sessionUser)
+);
+const viewedUserLabel = computed(() => {
+	const user = store.users.find((entry) => entry.name === store.viewUser);
+	return user?.full_name || store.viewUser;
+});
+
+async function changeViewUser(user) {
+	const query = { ...(route.query || {}) };
+	delete query.task;
+	if (user && user !== store.sessionUser) {
+		query.user = user;
+	} else {
+		delete query.user;
+	}
+	router.replace({ path: route.path, query, hash: route.hash });
+	await store.setViewUser(user);
+}
+
 onMounted(async () => {
-	await Promise.all([store.fetchMetadata(), store.fetchProjects()]);
+	await Promise.all([store.fetchMetadata(), store.fetchViewerContext()]);
+	const requestedUser = Array.isArray(route.query.user) ? route.query.user[0] : route.query.user;
+	store.viewUser = store.canViewOthers && requestedUser && requestedUser !== store.sessionUser ? requestedUser : null;
+	await store.fetchProjects();
 	const restoredFilters = readFilters(route, FILTER_DEFAULTS, {
 		status: (value) => value.filter((status) => store.statuses.includes(status)),
 		priority: (value) => value.filter((priority) => store.priorities.includes(priority)),
@@ -242,11 +267,35 @@ useTaskDeepLink({
 							</div>
 						</div>
 						<div class="flex items-center gap-3 sm:gap-4 shrink-0">
+							<label v-if="store.canViewOthers" class="flex items-center gap-2 text-sm text-gray-700">
+								<span class="max-md:hidden">{{ translate("Employee") }}</span>
+								<select
+									:value="store.viewUser || ''"
+									@change="changeViewUser($event.target.value || null)"
+									class="h-9 rounded-lg border border-gray-300 bg-white px-2 text-sm text-gray-900 max-w-[200px]"
+									:class="store.isViewingOther ? 'border-purple-500 ring-1 ring-purple-500' : ''"
+									:aria-label="translate('Employee')"
+								>
+									<option value="">{{ translate("Me") }}</option>
+									<option v-for="user in viewUserOptions" :key="user.name" :value="user.name">
+										{{ user.full_name || user.name }}
+									</option>
+								</select>
+							</label>
 							<OutlinerNav />
 						</div>
 					</div>
 				</div>
 			</header>
+
+		<div v-if="store.isViewingOther" class="bg-amber-50 border-b border-amber-200">
+			<div class="w-full px-4 sm:px-6 lg:px-8 py-2 flex flex-wrap items-center justify-between gap-2 text-sm text-amber-900">
+				<span>{{ translate("You are viewing the tasks of") }} <b>{{ viewedUserLabel }}</b></span>
+				<button type="button" class="font-semibold underline" @click="changeViewUser(null)">
+					{{ translate("Back to my tasks") }}
+				</button>
+			</div>
+		</div>
 
 		<!-- Toolbar -->
 		<div class="bg-white border-b border-gray-200 sticky top-16 z-10">
