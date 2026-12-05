@@ -7,6 +7,7 @@ from math import isfinite
 
 import frappe
 from frappe import _
+from frappe.core.doctype.file.utils import get_content_hash
 from frappe.utils import cint, cstr, flt, getdate, today
 
 from erpnext_projekt_hub import request_queue, timesheet_approval
@@ -1045,6 +1046,7 @@ def get_project_tasks(
 			customer_primary_contact = cdata.get("customer_primary_contact")
 
 	customer_contact = _get_customer_contact(customer_primary_contact)
+	project_manager = project_doc.get("project_manager")
 
 	task_counts = frappe.db.sql(
 		"""
@@ -1072,6 +1074,9 @@ def get_project_tasks(
 			"customer_name": customer_name,
 			"customer_image": customer_image,
 			**customer_contact,
+			"project_manager": project_manager,
+			# get_fullname() of an empty value is the signed-in user
+			"project_manager_name": frappe.utils.get_fullname(project_manager) if project_manager else None,
 			"documentation_url": getattr(project_doc, "documentation_url", None),
 			"notes": getattr(project_doc, "notes", None),
 			"total_hours": total_hours[0].get("total_hours", 0) if total_hours else 0,
@@ -3623,8 +3628,36 @@ def get_task_attachments(task_name: str):
 	return frappe.get_all(
 		"File",
 		filters={"attached_to_doctype": "Task", "attached_to_name": task_name},
-		fields=["name", "file_name", "file_url", "file_size", "file_type", "is_private", "owner", "creation"],
+		fields=["name", "file_name", "file_url", "file_size", "file_type", "content_hash", "is_private", "owner", "creation"],
 		order_by="creation desc",
+	)
+
+
+@frappe.whitelist()
+def find_matching_task_attachment(task_name: str):
+	"""Return an existing task attachment with the same uploaded file content."""
+	require_project_hub_access()
+	if not task_name:
+		frappe.throw(_("Task name is required"))
+
+	task = frappe.get_doc("Task", task_name)
+	if not frappe.has_permission("Task", "read", doc=task):
+		frappe.throw(_("Not permitted"), frappe.PermissionError)
+
+	uploaded_file = frappe.request.files.get("file")
+	if not uploaded_file:
+		frappe.throw(_("File is required"))
+
+	content_hash = get_content_hash(uploaded_file.read())
+	return frappe.db.get_value(
+		"File",
+		{
+			"attached_to_doctype": "Task",
+			"attached_to_name": task_name,
+			"content_hash": content_hash,
+		},
+		["name", "file_name", "file_url", "file_size", "file_type", "content_hash"],
+		as_dict=True,
 	)
 
 
