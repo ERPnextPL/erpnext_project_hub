@@ -7,11 +7,12 @@ from math import isfinite
 
 import frappe
 from frappe import _
-from frappe.utils import cint, flt, today
+from frappe.utils import cint, cstr, flt, getdate, today
 
-from erpnext_projekt_hub import request_queue
+from erpnext_projekt_hub import request_queue, timesheet_approval
 from erpnext_projekt_hub.access import (
 	PROJEKT_HUB_ROLE,
+	can_plan_for_others,
 	get_projekt_hub_user_names,
 	require_project_hub_access,
 )
@@ -696,6 +697,20 @@ def apply_change_request_action(name: str, action: str):
 		"workflow_state": change_request.workflow_state,
 		"task": change_request.task,
 	}
+
+
+@frappe.whitelist(methods=["POST"])
+def take_customer_request(name: str):
+	"""Deprecated: use request_queue.take_for_analysis. Kept for external callers."""
+	require_project_hub_access()
+	return request_queue.take_for_analysis("Customer Request", name)
+
+
+@frappe.whitelist(methods=["POST"])
+def release_customer_request(name: str):
+	"""Deprecated: use request_queue.release_analysis. Kept for external callers."""
+	require_project_hub_access()
+	return request_queue.release_analysis("Customer Request", name)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -1962,7 +1977,7 @@ def remove_project_user(project: str, user: str):
 
 @frappe.whitelist()
 def get_task_timelogs(task_name: str):
-	"""Get all time logs for a specific task."""
+	"""Get time logs for a task: all for the project's manager and admins, otherwise only the user's own."""
 	require_project_hub_access()
 	if not task_name:
 		frappe.throw(_("Task name is required"))
@@ -1977,6 +1992,8 @@ def get_task_timelogs(task_name: str):
 			ts.employee_name,
 			ts.status,
 			ts.docstatus,
+			ts.workflow_state,
+			ts.rejection_reason,
 			tsd.name as timelog_name,
 			tsd.activity_type,
 			tsd.hours,
@@ -1999,13 +2016,26 @@ def get_task_timelogs(task_name: str):
 	session_user = frappe.session.user
 	session_employee = get_employee_for_user(session_user)
 
+	def is_own(log):
+		return _is_own_record(log, session_user, session_employee)
+
+	# Other people's hours are visible only to the manager named on the task's
+	# project, and to Administrator / System Manager
+	project = frappe.db.get_value("Task", task_name, "project")
+	project_manager = frappe.db.get_value("Project", project, "project_manager") if project else None
+	sees_all = (
+		session_user == "Administrator"
+		or bool({"Administrator", "System Manager"} & set(frappe.get_roles(session_user)))
+		or bool(project_manager and project_manager == session_user)
+	)
+	if not sees_all:
+		timelogs = [log for log in timelogs if is_own(log)]
+
 	# Show the employee assigned on the timesheet, not whoever created it
 	for log in timelogs:
 		# Same rules as update_timelog: only own entries on a draft timesheet
-		is_own = (session_employee and log.employee == session_employee) or (
-			not log.employee and log.owner == session_user
-		)
-		log["can_edit"] = 1 if log.docstatus == 0 and is_own else 0
+		# that is not waiting for approval
+		log["can_edit"] = 1 if _is_editable_timesheet_state(log) and is_own(log) else 0
 
 		if log.employee:
 			log["user_full_name"] = log.employee_name
@@ -2046,8 +2076,9 @@ def get_my_timelogs(
 		values: list[str] = [user]
 
 	if status:
-		conditions.append("ts.status = %s")
-		values.append(status)
+		condition, status_values = _approval_status_condition(status)
+		conditions.append(condition)
+		values.extend(status_values)
 	if project:
 		conditions.append("tsd.project = %s")
 		values.append(project)
@@ -2075,6 +2106,11 @@ def get_my_timelogs(
 			ts.name as timesheet_name,
 			ts.status,
 			ts.docstatus,
+			ts.workflow_state,
+			ts.rejection_reason,
+			ts.reviewed_by,
+			reviewer.full_name as reviewed_by_name,
+			ts.reviewed_on,
 			ts.owner,
 			ts.employee,
 			ts.employee_name,
@@ -2096,6 +2132,7 @@ def get_my_timelogs(
 		INNER JOIN `tabTimesheet` ts ON tsd.parent = ts.name
 		LEFT JOIN `tabTask` task ON tsd.task = task.name
 		LEFT JOIN `tabProject` proj ON tsd.project = proj.name
+		LEFT JOIN `tabUser` reviewer ON ts.reviewed_by = reviewer.name
 		WHERE """
 		+ condition_sql
 		+ """
@@ -2105,6 +2142,188 @@ def get_my_timelogs(
 	timelogs = frappe.db.sql(query, values, as_dict=1)
 
 	return {"timelogs": timelogs, "total": len(timelogs)}
+
+
+@frappe.whitelist()
+def get_timesheets_to_approve(
+	project: str | None = None,
+	employee: str | None = None,
+	start_date: str | None = None,
+	end_date: str | None = None,
+	search: str | None = None,
+	limit: int | str = 200,
+	state: str = "pending",
+):
+	"""Return the pending (or, with ``state="rejected"``, the rejected) timesheets the current user may decide on.
+
+	``counts`` holds the size of both queues, unfiltered, for the tabs of the page.
+
+	``projects`` and ``employees`` are the filter options of the whole queue. The
+	filters then narrow it; ``total`` and ``total_hours`` count every match, ``items``
+	holds at most ``limit`` of them.
+	"""
+	require_project_hub_access()
+	if not timesheet_approval.can_review():
+		return {"items": [], "total": 0, "total_hours": 0, "projects": [], "employees": [], "counts": {}}
+
+	try:
+		page_length = min(max(int(limit or 200), 1), 200)
+	except (TypeError, ValueError):
+		page_length = 200
+
+	rejected_view = cstr(state).strip().lower() == "rejected"
+
+	# Every timesheet of the state: who may review one is only known per document, so
+	# paging before that check would hide older hours behind those of others.
+	def decidable(workflow_state, order_by):
+		names = frappe.get_list(
+			"Timesheet",
+			filters=[["workflow_state", "=", workflow_state], ["docstatus", "=", 0]],
+			pluck="name",
+			order_by=order_by,
+			limit_page_length=0,
+		)
+		docs = (frappe.get_doc("Timesheet", name) for name in names)
+		return [doc for doc in docs if timesheet_approval.may_decide(doc)]
+
+	pending_order = "approval_requested_on desc, modified desc"
+	rejected_order = "reviewed_on desc, modified desc"
+	if rejected_view:
+		docs = decidable(timesheet_approval.REJECTED, rejected_order)
+		counts = {"rejected": len(docs), "pending": len(decidable(timesheet_approval.PENDING, pending_order))}
+	else:
+		docs = decidable(timesheet_approval.PENDING, pending_order)
+		counts = {"pending": len(docs), "rejected": len(decidable(timesheet_approval.REJECTED, rejected_order))}
+
+	labels = {}
+	queue = [_approval_queue_item(doc, labels) for doc in docs]
+
+	needle = cstr(search).strip().lower()
+	items = [
+		item
+		for item in queue
+		if (not project or project in {option["name"] for option in item["projects"]})
+		and (not employee or item["employee"] == employee)
+		and (not start_date or getdate(item["end_date"]) >= getdate(start_date))
+		and (not end_date or getdate(item["start_date"]) <= getdate(end_date))
+		and (not needle or needle in item["search_text"])
+	]
+
+	project_options = {option["name"]: option for item in queue for option in item["projects"]}
+	employee_options = {
+		item["employee"]: {"name": item["employee"], "label": item["employee_name"] or item["employee"]}
+		for item in queue
+		if item["employee"]
+	}
+	for item in queue:
+		del item["search_text"]
+
+	return {
+		"items": items[:page_length],
+		"total": len(items),
+		"total_hours": sum(flt(item["total_hours"]) for item in items),
+		"projects": list(project_options.values()),
+		"employees": list(employee_options.values()),
+		"has_more": len(items) > page_length,
+		"counts": counts,
+	}
+
+
+def _approval_queue_item(doc, labels: dict) -> dict:
+	"""A timesheet as the approval page shows it. ``labels`` caches project and task titles."""
+
+	def label(doctype, name, fieldname):
+		if not name:
+			return None
+		if (doctype, name) not in labels:
+			labels[doctype, name] = frappe.db.get_value(doctype, name, fieldname)
+		return labels[doctype, name]
+
+	projects = {}
+	entries = []
+	search_parts = [doc.name, doc.employee_name, doc.employee, doc.parent_project]
+	for time_log in doc.time_logs:
+		project_name = time_log.project or doc.parent_project
+		project_label = label("Project", project_name, "project_name")
+		task_subject = label("Task", time_log.task, "subject")
+		if project_name:
+			projects[project_name] = {"name": project_name, "label": project_label or project_name}
+		search_parts.extend([project_name, project_label, time_log.task, task_subject, time_log.description])
+		entries.append(
+			{
+				"name": time_log.name,
+				"task": time_log.task,
+				"task_subject": task_subject or time_log.task,
+				"project": project_name,
+				"project_name": project_label or project_name,
+				"activity_type": time_log.activity_type,
+				"hours": time_log.hours,
+				"from_time": time_log.from_time,
+				"to_time": time_log.to_time,
+				"description": time_log.description,
+				"is_billable": time_log.is_billable,
+			}
+		)
+
+	employee_name = doc.employee_name or frappe.utils.get_fullname(timesheet_approval.get_employee_user(doc))
+	return {
+		"name": doc.name,
+		"employee": doc.employee,
+		"employee_name": employee_name,
+		"start_date": doc.start_date,
+		"end_date": doc.end_date,
+		"total_hours": doc.total_hours,
+		"billable_hours": sum(flt(log.hours) for log in doc.time_logs if cint(log.is_billable)),
+		"approval_requested_on": doc.approval_requested_on,
+		"rejection_reason": doc.get("rejection_reason"),
+		"reviewed_on": doc.get("reviewed_on"),
+		"reviewed_by_name": frappe.utils.get_fullname(doc.reviewed_by) if doc.get("reviewed_by") else None,
+		"projects": list(projects.values()),
+		"entries": entries,
+		"search_text": " ".join(cstr(part) for part in search_parts if part).lower(),
+	}
+
+
+@frappe.whitelist(methods=["POST"])
+def approve_timesheet_for_project_manager(timesheet: str, billable: str | dict | None = None):
+	"""Approve a pending timesheet for the assigned project manager.
+
+	``billable`` (JSON, row name -> 0/1) sets whether each time entry is billable.
+	"""
+	require_project_hub_access()
+	if not timesheet:
+		frappe.throw(_("Timesheet is required"))
+
+	if isinstance(billable, str):
+		billable = frappe.parse_json(billable) if billable.strip() else None
+	if billable is not None and not isinstance(billable, dict):
+		frappe.throw(_("Invalid billable entries"))
+
+	doc = timesheet_approval.approve_timesheet(timesheet, billable)
+	return {"name": doc.name, "workflow_state": doc.workflow_state, "total_hours": doc.total_hours}
+
+
+@frappe.whitelist(methods=["POST"])
+def set_timesheet_billable(timesheet: str, billable: str | dict):
+	"""Save which time entries of a pending timesheet are billable, without approving it.
+
+	``billable`` (JSON, row name -> 0/1). Returns the resulting flags of every entry.
+	"""
+	require_project_hub_access()
+	if not timesheet:
+		frappe.throw(_("Timesheet is required"))
+
+	if isinstance(billable, str):
+		billable = frappe.parse_json(billable) if billable.strip() else None
+	if not isinstance(billable, dict):
+		frappe.throw(_("Invalid billable entries"))
+
+	doc = timesheet_approval.set_billable(timesheet, billable)
+	return {
+		"name": doc.name,
+		"billable_hours": sum(flt(log.hours) for log in doc.time_logs if cint(log.is_billable)),
+		"entries": {log.name: cint(log.is_billable) for log in doc.time_logs},
+	}
 
 
 @frappe.whitelist()
@@ -2119,7 +2338,7 @@ def create_timelog(
 ):
 	"""
 	Create a time log entry for a task.
-	Creates or updates a timesheet for the current user.
+	Each entry is a new Timesheet of its own, so it can be approved or rejected alone.
 	"""
 	require_project_hub_access()
 	if not task or not hours:
@@ -2133,36 +2352,12 @@ def create_timelog(
 	except ValueError:
 		frappe.throw(_("Invalid hours value"))
 
-	# Get or create timesheet for current user
 	user = frappe.session.user
 	today = frappe.utils.today()
 
 	# Get task details
 	task_doc = frappe.get_doc("Task", task)
 	timelog_meta = frappe.get_meta("Timesheet Detail")
-
-	# Try to find an existing draft timesheet for today that is compatible
-	# with this task's project. A Timesheet's "parent_project" (if set)
-	# locks every row to that same project, so a draft opened for a
-	# different project must not be reused here.
-	candidate_timesheets = frappe.get_all(
-		"Timesheet",
-		filters={
-			"owner": user,
-			"docstatus": 0,  # Draft
-			"start_date": ["<=", today],
-			"end_date": [">=", today],
-		},
-		fields=["name", "parent_project"],
-	)
-	existing_timesheet_name = next(
-		(
-			ts.name
-			for ts in candidate_timesheets
-			if not ts.parent_project or ts.parent_project == task_doc.project
-		),
-		None,
-	)
 
 	timelog_row = {
 		"activity_type": activity_type,
@@ -2176,24 +2371,20 @@ def create_timelog(
 	if is_billable is not None and timelog_meta.has_field("is_billable"):
 		timelog_row["is_billable"] = cint(is_billable)
 
-	if existing_timesheet_name:
-		timesheet = frappe.get_doc("Timesheet", existing_timesheet_name)
-		# Add time log detail to existing timesheet
-		timesheet.append("time_logs", timelog_row)
-		timesheet.save()
-	else:
-		# Create new timesheet with time log in one go
-		timesheet = frappe.get_doc(
-			{
-				"doctype": "Timesheet",
-				"employee": get_employee_for_user(user),
-				"parent_project": task_doc.project,
-				"start_date": today,
-				"end_date": today,
-				"time_logs": [timelog_row],
-			}
-		)
-		timesheet.insert()
+	# Every time log gets its own Timesheet: approval submits a whole
+	# Timesheet, so entries sharing one could only be approved or rejected
+	# together.
+	timesheet = frappe.get_doc(
+		{
+			"doctype": "Timesheet",
+			"employee": get_employee_for_user(user),
+			"parent_project": task_doc.project,
+			"start_date": today,
+			"end_date": today,
+			"time_logs": [timelog_row],
+		}
+	)
+	timesheet.insert()
 
 	# Return the created log with user info
 	latest_log = timesheet.time_logs[-1]
@@ -2251,6 +2442,7 @@ def update_timelog(
 		frappe.throw(_("Cannot update time logs from a submitted timesheet. Please cancel it first."))
 	elif timesheet.docstatus == 2:
 		frappe.throw(_("Cannot modify a cancelled timesheet"))
+	_check_not_waiting_for_approval(timesheet)
 
 	# Update fields
 	if hours is not None:
@@ -2312,6 +2504,7 @@ def delete_timelog(timelog_name: str):
 		frappe.throw(_("Cannot delete time logs from a submitted timesheet. Please cancel it first."))
 	elif timesheet.docstatus == 2:
 		frappe.throw(_("Cannot modify a cancelled timesheet"))
+	_check_not_waiting_for_approval(timesheet)
 
 	# Check for linked documents before attempting deletion
 	linked_docs = frappe.get_all(
@@ -2363,14 +2556,184 @@ def get_employee_for_user(user: str):
 	return employee
 
 
+def _is_own_record(record, user: str, employee: str | None) -> bool:
+	"""A timesheet (or a time log row carrying its employee/owner) belongs to the user
+	when its employee is the user's Employee, or it has no employee and the user created it."""
+	if employee and record.employee == employee:
+		return True
+	return bool(not record.employee and record.owner == user)
+
+
 def _is_own_timesheet(timesheet) -> bool:
 	user = frappe.session.user
-	employee = get_employee_for_user(user)
-	if employee and timesheet.employee == employee:
-		return True
-	if not timesheet.employee and timesheet.owner == user:
-		return True
-	return False
+	return _is_own_record(timesheet, user, get_employee_for_user(user))
+
+
+def _is_editable_timesheet_state(timesheet) -> bool:
+	"""Hours can change on a draft timesheet unless it waits for approval."""
+	if timesheet.get("docstatus") != 0:
+		return False
+	return (
+		timesheet.get("workflow_state") != timesheet_approval.PENDING or not timesheet_approval.is_enabled()
+	)
+
+
+def _check_not_waiting_for_approval(timesheet):
+	if timesheet.get("workflow_state") == timesheet_approval.PENDING and timesheet_approval.is_enabled():
+		frappe.throw(
+			_(
+				"This time entry is waiting for approval and cannot be changed. "
+				"To correct it, withdraw its timesheet from approval and send it again."
+			),
+			title=_("Waiting for approval"),
+		)
+
+
+# My Time status filter: approval stages on top of the billing statuses of
+# Timesheet.status. "To Send" is everything the employee still has to send.
+APPROVAL_STATUS_FILTERS = {
+	"To Send": (
+		"ts.docstatus = 0 AND COALESCE(ts.workflow_state, '') IN ('', %s, %s)",
+		["Draft", "Rejected"],
+	),
+	"Draft": ("ts.docstatus = 0 AND COALESCE(ts.workflow_state, '') IN ('', %s)", ["Draft"]),
+	"Pending Approval": ("ts.docstatus = 0 AND ts.workflow_state = %s", ["Pending Approval"]),
+	"Rejected": ("ts.docstatus = 0 AND ts.workflow_state = %s", ["Rejected"]),
+	"Approved": ("ts.docstatus = 1", []),
+}
+
+
+def _approval_status_condition(status: str) -> tuple[str, list]:
+	if status in APPROVAL_STATUS_FILTERS:
+		condition, values = APPROVAL_STATUS_FILTERS[status]
+		return condition, list(values)
+	return "ts.status = %s", [status]
+
+
+@frappe.whitelist(methods=["POST"])
+def send_timesheets_for_approval(timesheets: str | list[str]):
+	"""Send the current user's draft and rejected timesheets for approval.
+
+	Each timesheet is sent on its own: one that fails (e.g. overlapping hours) is
+	reported back and does not stop the others.
+	"""
+	result = _apply_to_own_timesheets(
+		timesheets,
+		{
+			timesheet_approval.DRAFT: timesheet_approval.SEND_FOR_APPROVAL,
+			timesheet_approval.REJECTED: timesheet_approval.RESUBMIT,
+		},
+	)
+	return {"sent": result["done"], "failed": result["failed"]}
+
+
+@frappe.whitelist(methods=["POST"])
+def send_timelog_for_approval(timelog_name: str):
+	"""Send one time log for approval, separating it from a shared timesheet first."""
+	require_project_hub_access()
+	if not timelog_name:
+		frappe.throw(_("Time log is required"))
+
+	parent = frappe.db.get_value("Timesheet Detail", timelog_name, "parent")
+	if not parent:
+		frappe.throw(_("Time log {0} not found").format(timelog_name), frappe.DoesNotExistError)
+
+	timesheet = frappe.get_doc("Timesheet", parent)
+	if not _is_own_timesheet(timesheet):
+		frappe.throw(_("You can only send your own time logs for approval"))
+	if timesheet.docstatus != 0:
+		frappe.throw(_("This time log is already submitted or cancelled"))
+	if timesheet.workflow_state not in (timesheet_approval.DRAFT, timesheet_approval.REJECTED):
+		frappe.throw(_("This time log is not ready to be sent for approval"))
+
+	if len(timesheet.time_logs) > 1:
+		timesheet = _split_timelog(timesheet, timelog_name)
+
+	from frappe.model.workflow import apply_workflow
+
+	action = (
+		timesheet_approval.RESUBMIT
+		if timesheet.workflow_state == timesheet_approval.REJECTED
+		else timesheet_approval.SEND_FOR_APPROVAL
+	)
+	apply_workflow(timesheet, action)
+	return {"sent": [timesheet.name], "timelog": timelog_name}
+
+
+def _split_timelog(timesheet, timelog_name):
+	"""Move one draft/rejected row into its own Timesheet, keeping its name."""
+	row = next((row for row in timesheet.time_logs if row.name == timelog_name), None)
+	if not row:
+		frappe.throw(_("Time log {0} not found in its Timesheet").format(timelog_name))
+
+	new_timesheet = frappe.new_doc("Timesheet")
+	for fieldname in (
+		"naming_series",
+		"employee",
+		"company",
+		"customer",
+		"currency",
+		"exchange_rate",
+		"parent_project",
+		"department",
+		"note",
+	):
+		if new_timesheet.meta.has_field(fieldname):
+			new_timesheet.set(fieldname, timesheet.get(fieldname))
+
+	row_data = row.as_dict()
+	for fieldname in ("parent", "parenttype", "parentfield", "idx", "docstatus"):
+		row_data.pop(fieldname, None)
+	new_timesheet.append("time_logs", row_data)
+
+	# Remove the row before inserting its copy: while the original is stored, ERPNext's
+	# overlap check rejects the copy. A failed insert rolls the removal back with the
+	# request.
+	timesheet.remove(row)
+	timesheet.save()
+	# The row keeps its name, so the time log id the caller holds stays valid.
+	new_timesheet.insert(set_child_names=False)
+	return new_timesheet
+
+
+@frappe.whitelist(methods=["POST"])
+def withdraw_timesheets_from_approval(timesheets: str | list[str]):
+	"""Take the current user's timesheets back from approval to draft, before anyone reviews them."""
+	result = _apply_to_own_timesheets(timesheets, {timesheet_approval.PENDING: timesheet_approval.WITHDRAW})
+	return {"withdrawn": result["done"], "failed": result["failed"]}
+
+
+def _apply_to_own_timesheets(timesheets, action_by_state: dict[str, str]) -> dict:
+	"""Apply the workflow action matching each timesheet's state, one timesheet at a time."""
+	require_project_hub_access()
+	names = frappe.parse_json(timesheets) if isinstance(timesheets, str) else timesheets
+	if not isinstance(names, list) or not names:
+		frappe.throw(_("Choose the timesheets"))
+	if not timesheet_approval.is_enabled():
+		frappe.throw(_("Timesheet approval is not set up on this site"))
+
+	from frappe.model.workflow import apply_workflow
+
+	done, failed = [], []
+	for name in dict.fromkeys(names):
+		savepoint = f"timesheet_approval_{len(done) + len(failed)}"
+		frappe.db.savepoint(savepoint)
+		try:
+			timesheet = frappe.get_doc("Timesheet", name)
+			if not _is_own_timesheet(timesheet):
+				frappe.throw(_("You can only send or withdraw your own timesheets"))
+			action = action_by_state.get(timesheet.workflow_state) if timesheet.docstatus == 0 else None
+			if not action:
+				frappe.throw(_("Timesheet {0} is already {1}").format(name, _(timesheet.workflow_state)))
+			apply_workflow(timesheet, action)
+			done.append(name)
+		except (frappe.ValidationError, frappe.PermissionError) as error:
+			frappe.db.rollback(save_point=savepoint)
+			failed.append({"timesheet": name, "message": frappe.utils.strip_html(cstr(error))})
+
+	# Failures are returned to the caller, not shown as one popup per timesheet.
+	frappe.clear_messages()
+	return {"done": done, "failed": failed}
 
 
 @frappe.whitelist()
@@ -2819,6 +3182,28 @@ def get_milestone_statuses():
 # =============================================================================
 
 
+def _resolve_task_owner(user: str | None) -> str:
+	"""Return whose tasks the My Tasks view lists.
+
+	Everybody sees their own tasks; only managers may look at another user's.
+	"""
+	session_user = frappe.session.user
+	if not user or user == session_user:
+		return session_user
+	if not can_plan_for_others():
+		frappe.throw(_("You can only view your own tasks"), frappe.PermissionError)
+	if user not in get_projekt_hub_user_names():
+		frappe.throw(_("User {0} is not a Projekt HUB user").format(user), frappe.ValidationError)
+	return user
+
+
+@frappe.whitelist()
+def get_task_viewer_context():
+	"""Tell the My Tasks page whether the session user may browse other users' tasks."""
+	require_project_hub_access()
+	return {"user": frappe.session.user, "can_view_others": can_plan_for_others()}
+
+
 @frappe.whitelist()
 def get_my_tasks(
 	status: str | None = None,
@@ -2830,9 +3215,13 @@ def get_my_tasks(
 	sort_order: str = "asc",
 	limit: int = 100,
 	offset: int = 0,
+	user: str | None = None,
 ):
 	"""
 	Get all tasks assigned to the current user across all projects.
+
+	Managers (see access.can_plan_for_others) may pass ``user`` to list the tasks
+	assigned to another Projekt HUB user instead.
 
 	Args:
 		status: Filter by status (comma-separated for multiple)
@@ -2849,7 +3238,7 @@ def get_my_tasks(
 		List of tasks with project info
 	"""
 	require_project_hub_access()
-	user = frappe.session.user
+	user = _resolve_task_owner(user)
 
 	# Build filters
 	filters = []
@@ -3020,13 +3409,13 @@ def get_my_tasks(
 
 
 @frappe.whitelist()
-def get_my_tasks_projects():
+def get_my_tasks_projects(user: str | None = None):
 	"""
-	Get list of projects where current user has assigned tasks.
+	Get list of projects where current user (or, for managers, ``user``) has assigned tasks.
 	Used for project filter dropdown.
 	"""
 	require_project_hub_access()
-	user = frappe.session.user
+	user = _resolve_task_owner(user)
 
 	projects = frappe.db.sql(
 		"""

@@ -47,6 +47,23 @@ class TestProjectHubPlugins(FrappeTestCase):
 		)
 		self.assertNotEqual(updated_plugins[0]["js"], plugins[0]["js"])
 
+	def test_messages_include_plugin_apps_and_the_hub_wins(self):
+		hooks = [{"js": "some_plugin/frontend/tabs.js"}]
+
+		with (
+			patch(
+				"erpnext_projekt_hub.www.project_hub.frappe.get_hooks",
+				side_effect=lambda hook: hooks if hook == "projekt_hub_plugins" else [],
+			),
+			patch(
+				"erpnext_projekt_hub.www.project_hub.get_translations_from_apps", return_value={}
+			) as translations,
+		):
+			project_hub.get_messages()
+
+		# Later apps override earlier ones, so the Hub has to come last
+		self.assertEqual(translations.call_args.kwargs["apps"], ["some_plugin", "erpnext_projekt_hub"])
+
 	def test_no_plugins_without_an_installed_app_that_registers_one(self):
 		with patch("erpnext_projekt_hub.www.project_hub.frappe.get_hooks", return_value=[]):
 			self.assertEqual(project_hub.get_plugins(), [])

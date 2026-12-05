@@ -17,6 +17,7 @@ import MilestoneLabel from "../atoms/MilestoneLabel.vue";
 import PriorityBadge from "../atoms/PriorityBadge.vue";
 import ProgressBar from "../atoms/ProgressBar.vue";
 import DatePickerPopover from "../DatePickerPopover.vue";
+import { getDueState } from "../../utils/taskDueDate";
 import { translate } from "../../utils/translation";
 
 /**
@@ -68,6 +69,8 @@ const progress = computed(() => Number(props.task.progress) || 0);
 const hasExpectedTime = computed(() => Number(props.task.expected_time) > 0);
 const showPriority = computed(() => ["High", "Urgent"].includes(props.task.priority));
 
+const isOverdue = computed(() => getDueState(props.task).tone === "overdue");
+
 const subtaskText = computed(() => {
 	const stats = props.subtaskStats;
 	if (!stats?.total) return "";
@@ -102,9 +105,11 @@ function onContextMenu(event) {
 			'task-card group relative cursor-pointer rounded-lg border bg-white p-2.5 text-left shadow-sm transition-all',
 			'hover:border-gray-300 hover:shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500',
 			'',
-			task.is_blocked
-				? 'border-red-200'
-				: 'border-gray-200',
+			isOverdue
+				? 'border-red-500/70 ring-1 ring-red-500/30'
+				: task.is_blocked
+					? 'border-red-200'
+					: 'border-gray-200',
 			menuOpen && 'ring-2 ring-blue-400',
 		]"
 		@click="emit('open', task)"
