@@ -109,6 +109,16 @@ export const useMyTasksStore = defineStore("myTasks", () => {
 	const priorities = ref([]);
 	const users = ref([]);
 
+	// Whose tasks are listed: null = the session user. Managers may pick another user.
+	const viewUser = ref(null);
+	const canViewOthers = ref(false);
+	const sessionUser = ref(null);
+	const isViewingOther = computed(() => !!viewUser.value && viewUser.value !== sessionUser.value);
+
+	function withViewUser(params) {
+		return isViewingOther.value ? { ...params, user: viewUser.value } : params;
+	}
+
 	// Optimistic update tracking
 	const pendingUpdates = ref(new Map());
 
@@ -154,7 +164,7 @@ export const useMyTasksStore = defineStore("myTasks", () => {
 			}
 
 			const [data] = await Promise.all([
-				apiCall("erpnext_projekt_hub.api.project_hub.get_my_tasks", params),
+				apiCall("erpnext_projekt_hub.api.project_hub.get_my_tasks", withViewUser(params)),
 				fetchCompletedCount(),
 			]);
 
@@ -174,7 +184,7 @@ export const useMyTasksStore = defineStore("myTasks", () => {
 		try {
 			const data = await apiCall(
 				"erpnext_projekt_hub.api.project_hub.get_my_tasks_projects",
-				{}
+				withViewUser({})
 			);
 			projects.value = data || [];
 		} catch (err) {
@@ -200,12 +210,30 @@ export const useMyTasksStore = defineStore("myTasks", () => {
 		}
 	}
 
+	async function fetchViewerContext() {
+		try {
+			const data = await apiCall("erpnext_projekt_hub.api.project_hub.get_task_viewer_context", {});
+			canViewOthers.value = !!data?.can_view_others;
+			sessionUser.value = data?.user || null;
+		} catch (err) {
+			console.error("Failed to fetch viewer context:", err);
+			canViewOthers.value = false;
+		}
+	}
+
+	async function setViewUser(user) {
+		viewUser.value = user && user !== sessionUser.value ? user : null;
+		filters.value.project = null;
+		selectedTask.value = null;
+		await Promise.all([fetchProjects(), fetchTasks()]);
+	}
+
 	async function fetchCompletedCount() {
 		try {
-			const data = await apiCall("erpnext_projekt_hub.api.project_hub.get_my_tasks", {
+			const data = await apiCall("erpnext_projekt_hub.api.project_hub.get_my_tasks", withViewUser({
 				status: "Completed",
 				limit: 1,
-			});
+			}));
 			completedTotal.value = Number(data?.total ?? 0);
 		} catch (err) {
 			console.error("Failed to count completed tasks:", err);
@@ -583,11 +611,17 @@ export const useMyTasksStore = defineStore("myTasks", () => {
 		activityTypes,
 		pendingTimelogKeys,
 		completedTotal,
+		viewUser,
+		canViewOthers,
+		sessionUser,
+		isViewingOther,
 		// Computed
 		hasActiveFilters,
 		// Actions
 		fetchTasks,
 		fetchCompletedCount,
+		fetchViewerContext,
+		setViewUser,
 		showCompleted,
 		fetchProjects,
 		fetchMetadata,
