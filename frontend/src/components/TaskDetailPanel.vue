@@ -2,9 +2,11 @@
 import { ref, watch, onMounted, onUnmounted, computed, nextTick } from "vue";
 import { useTaskStore } from "../stores/taskStore";
 import { TASK_STATUSES, getStatusSolid, isTaskActive } from "../utils/taskStatus";
+import { escapeHtml } from "../utils/plainText";
 import QuickAddTask from "./QuickAddTask.vue";
 import DatePickerField from "./DatePickerField.vue";
 import UserSelect from "./UserSelect.vue";
+import { useTitle } from "@vueuse/core";
 import TimeLogModal from "./TimeLogModal.vue?v=20241220-2030";
 import dayjs from "dayjs";
 
@@ -60,6 +62,8 @@ const props = defineProps({
 		required: true,
 	},
 });
+
+const ATTACHMENT_TYPE = "application/x-projekt-hub-attachment";
 
 const emit = defineEmits(["close"]);
 
@@ -162,6 +166,8 @@ const commentText = ref("");
 const commentMentions = ref([]);
 const commentMentionOptions = { mentions: commentMentions };
 const commentEditorRef = ref(null);
+const isCommentDragOver = ref(false);
+const commentAttachmentUploading = ref(false);
 const commentSubmitting = ref(false);
 const commentHasContent = computed(
 	() => stripHtml(commentText.value).length > 0 || /<img[^>]*>/i.test(commentText.value)
@@ -298,6 +304,11 @@ const isClosed = computed(() =>
 );
 
 const taskIssueTitle = computed(() => editableTask.value.subject || props.task.subject || props.task.name);
+
+useTitle(taskIssueTitle, {
+	titleTemplate: "%s · Projekt HUB",
+	restoreOnUnmount: () => "Projekt HUB",
+});
 
 const completedSubtasks = computed(() => {
 	return directSubtasks.value.filter((item) => item.status === "Completed").length;
@@ -1589,6 +1600,225 @@ function handleCommentChange(value) {
 	commentText.value = value || "";
 }
 
+function isCommentAttachmentDrag(event) {
+	const types = event.dataTransfer?.types;
+
+	return types?.includes("Files") || types?.includes(ATTACHMENT_TYPE);
+}
+
+function getAttachmentUrl(file) {
+	if (typeof file?.file_url !== "string") {
+		throw new Error("Invalid attachment URL");
+	}
+
+	const url = new URL(file.file_url, realWindow.location.origin);
+
+	if (url.origin !== realWindow.location.origin) {
+		throw new Error("External attachment URL");
+	}
+
+	if (!url.pathname.startsWith("/files/") && !url.pathname.startsWith("/private/files/")) {
+		throw new Error("Invalid attachment path");
+	}
+
+	return url.pathname + url.search + url.hash;
+}
+
+function attachmentMarkup(file) {
+	const url = escapeHtml(getAttachmentUrl(file));
+	const name = escapeHtml(file.file_name || translate("Attachment"));
+
+	return isImageFile(file)
+		? `<img src="${url}" alt="${name}">`
+		: `<a href="${url}" target="_blank" rel="noopener noreferrer">${name}</a>`;
+}
+
+function insertCommentAttachment(file) {
+	const markup = attachmentMarkup(file);
+	const editor = commentEditorRef.value?.editor;
+
+	if (editor) {
+		editor.commands.insertContent(markup);
+		commentText.value = editor.getHTML();
+		return;
+	}
+
+	commentText.value += markup;
+}
+
+async function findMatchingTaskAttachment(file) {
+	const match = attachments.value.some(
+		(attachment) =>
+			attachment.file_name === file.name && Number(attachment.file_size) === file.size,
+	);
+
+	if (!match) return null;
+
+	return attachmentApiCall("erpnext_projekt_hub.api.project_hub.find_matching_task_attachment", {
+		task_name: props.task.name,
+		file,
+	});
+}
+
+function isMissingTaskAttachment(url) {
+	// Attachments are loaded lazily; until they are, we cannot tell what's missing.
+	if (!url || !attachmentsFetched.value || attachmentsLoading.value) return false;
+
+	let pathname;
+
+	try {
+		const parsed = new URL(url, realWindow.location.origin);
+
+		if (parsed.origin !== realWindow.location.origin) return false;
+
+		pathname = parsed.pathname;
+	} catch {
+		return false;
+	}
+
+	if (!pathname.startsWith("/files/") && !pathname.startsWith("/private/files/")) {
+		return false;
+	}
+
+	return !attachments.value.some((attachment) => {
+		try {
+			const attached = new URL(attachment.file_url, realWindow.location.origin);
+
+			return (
+				attached.origin === realWindow.location.origin && attached.pathname === pathname
+			);
+		} catch {
+			return false;
+		}
+	});
+}
+
+function renderCommentContent(content) {
+	if (!realWindow?.DOMParser) return content;
+
+	const document = new realWindow.DOMParser().parseFromString(content || "", "text/html");
+
+	for (const element of document.querySelectorAll("img[src], a[href]")) {
+		const attribute = element.tagName === "IMG" ? "src" : "href";
+
+		if (isMissingTaskAttachment(element.getAttribute(attribute))) {
+			element.replaceWith(document.createTextNode(translate("[File not found]")));
+		}
+	}
+
+	return document.body.innerHTML;
+}
+
+function handleCommentAttachmentError(event) {
+	const image = event.target;
+
+	if (image?.tagName !== "IMG") return;
+
+	image.replaceWith(image.ownerDocument.createTextNode(translate("[File not found]")));
+}
+
+function handleCommentDragOver(event) {
+	if (!isCommentAttachmentDrag(event)) return;
+
+	event.preventDefault();
+	event.stopPropagation();
+	event.dataTransfer.dropEffect = "copy";
+	isCommentDragOver.value = true;
+}
+
+function handleCommentDragLeave(event) {
+	if (!event.currentTarget.contains(event.relatedTarget)) {
+		isCommentDragOver.value = false;
+	}
+}
+
+async function handleCommentDrop(event) {
+	if (!isCommentAttachmentDrag(event)) return;
+
+	event.preventDefault();
+	event.stopPropagation();
+	isCommentDragOver.value = false;
+
+	const attachmentData = event.dataTransfer.getData(ATTACHMENT_TYPE);
+
+	if (attachmentData) {
+		try {
+			const attachment = JSON.parse(attachmentData);
+			if (attachment?.file_url) {
+				insertCommentAttachment(attachment);
+			}
+		} catch (error) {
+			console.error("Failed to insert attachment:", error);
+			realWindow?.frappe?.show_alert({
+				message: translate("Failed to insert attachment"),
+				indicator: "red",
+			});
+		}
+		return;
+	}
+
+	if (commentAttachmentUploading.value) return;
+
+	const files = event.dataTransfer.files;
+	if (!files.length) return;
+
+	commentAttachmentUploading.value = true;
+
+	try {
+		for (const file of files) {
+			const isImage = file.type.startsWith("image/");
+			const options = {
+				doctype: "Task",
+				docname: props.task.name,
+				optimize: isImage,
+			};
+
+			if (isImage) {
+				options.max_width = 1920;
+				options.max_height = 1920;
+			}
+
+			let attachment;
+
+			try {
+				attachment = await findMatchingTaskAttachment(file);
+
+				if (!attachment) {
+					attachment = await uploadTaskFile(file, options);
+				}
+			} catch (error) {
+				console.error("Failed to upload attachment:", error);
+
+				realWindow?.frappe?.show_alert({
+					message: error?.message || translate("Failed to upload file"),
+					indicator: "red",
+				});
+
+				continue;
+			}
+
+			try {
+				insertCommentAttachment(attachment);
+			} catch (error) {
+				console.error("Failed to insert attachment:", error);
+
+				realWindow?.frappe?.show_alert({
+					message: translate("Failed to insert attachment"),
+					indicator: "red",
+				});
+			}
+		}
+	} finally {
+		try {
+			await fetchAttachments();
+		} catch (error) {
+			console.error("Failed to refresh attachments:", error);
+		}
+
+		commentAttachmentUploading.value = false;
+	}
+}
+
 async function fetchComments() {
 	commentsLoading.value = true;
 	try {
@@ -1634,7 +1864,22 @@ function ensureAttachmentsLoaded() {
 }
 
 function isImageFile(file) {
-	return /^(jpg|jpeg|png|gif|webp|svg|bmp)$/i.test(file.file_type || "");
+	return /^(jpg|jpeg|png|gif|webp|svg|bmp)$/i.test(
+		file.file_type || file.type?.replace(/^image\//i, "") || "",
+	);
+}
+
+function handleAttachmentDragStart(event, file) {
+	event.dataTransfer.effectAllowed = "copy";
+	event.dataTransfer.setData(
+		"application/x-projekt-hub-attachment",
+		JSON.stringify({
+			file_name: file.file_name,
+			file_type: file.file_type,
+			file_url: file.file_url,
+		}),
+	);
+	event.dataTransfer.setData("text/plain", file.file_name || "");
 }
 
 function formatFileSize(bytes) {
@@ -2164,8 +2409,10 @@ async function deleteAttachment(fileName) {
 											<div
 												v-for="file in attachments"
 												:key="file.name"
-												class="group relative cursor-pointer overflow-hidden rounded-xl border border-gray-200 bg-gray-50"
+												draggable="true"
+												class="group relative cursor-grab overflow-hidden rounded-xl border border-gray-200 bg-gray-50 active:cursor-grabbing"
 												@click="realWindow?.open(file.file_url, '_blank')"
+												@dragstart="handleAttachmentDragStart($event, file)"
 											>
 												<div v-if="isImageFile(file)" class="aspect-square">
 													<img :src="file.file_url" :alt="file.file_name" class="h-full w-full object-cover" loading="lazy" />
@@ -2412,6 +2659,15 @@ async function deleteAttachment(fileName) {
 										<div class="text-sm font-medium text-gray-700">
 											{{ translate("Add a comment") }}
 										</div>
+									<div
+										:class="{
+											'rounded-xl ring-2 ring-blue-400 ring-offset-2':
+												isCommentDragOver,
+										}"
+										@dragover.capture="handleCommentDragOver"
+										@dragleave.capture="handleCommentDragLeave"
+										@drop.capture="handleCommentDrop"
+									>
 										<TextEditor
 											ref="commentEditorRef"
 											:content="commentText"
@@ -2422,6 +2678,7 @@ async function deleteAttachment(fileName) {
 											:placeholder="() => translate('Type your comment...')"
 											editor-class="min-h-[140px] rounded-xl border border-gray-300 bg-white px-4 py-3 text-sm focus-within:border-blue-500 focus-within:ring-1 focus-within:ring-blue-500"
 										/>
+									</div>
 										<div class="flex justify-end">
 											<button
 												type="button"
@@ -2452,7 +2709,7 @@ async function deleteAttachment(fileName) {
 												</div>
 												<div class="text-xs text-gray-500">{{ formatDate(comment.creation) }}</div>
 											</div>
-											<div class="text-sm text-gray-700 whitespace-pre-wrap" v-html="comment.content"></div>
+											<div class="text-sm text-gray-700 whitespace-pre-wrap" @error.capture="handleCommentAttachmentError" v-html="renderCommentContent(comment.content)"></div>
 										</div>
 									</div>
 								</div>
