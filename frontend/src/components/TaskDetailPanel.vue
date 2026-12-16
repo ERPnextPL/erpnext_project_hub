@@ -1387,9 +1387,23 @@ async function unlinkFromParent() {
 	}
 }
 
-// Opens another task (parent or subtask) in this panel.
+// Opens another task (parent or subtask) in this panel. A pending load is
+// dropped when a newer one starts, the shown task changes or the panel closes,
+// so a late response cannot reopen the panel or override a newer choice.
+let navigationRequest = 0;
+watch(
+	() => props.task.name,
+	() => {
+		navigationRequest++;
+	}
+);
+onUnmounted(() => {
+	navigationRequest++;
+});
+
 async function openTaskByName(taskName) {
 	if (!taskName) return;
+	const requestId = ++navigationRequest;
 	const select = props.selectTask || store.selectTask;
 	const found = usesProjectStore.value && store.tasks.find((t) => t.name === taskName);
 	if (found) {
@@ -1398,8 +1412,9 @@ async function openTaskByName(taskName) {
 	}
 	try {
 		const detail = await store.fetchTaskDetail(taskName);
-		if (detail) select(detail);
+		if (detail && requestId === navigationRequest) select(detail);
 	} catch (error) {
+		if (requestId !== navigationRequest) return;
 		realWindow?.frappe?.show_alert?.({ message: translate("Could not open task"), indicator: "red" });
 	}
 }
