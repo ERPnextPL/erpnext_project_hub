@@ -1231,22 +1231,31 @@ const projectTasks = computed(() =>
 	usesProjectStore.value ? store.tasks : loadedProjectTasks.value
 );
 
+let loadedTasksProject = null;
+let projectTasksRequest = 0;
 async function loadProjectTasks() {
-	loadedProjectTasks.value = [];
-	if (usesProjectStore.value || !props.task.project || !realWindow?.frappe?.xcall) return;
+	const requestId = ++projectTasksRequest;
 	const project = props.task.project;
+	// Keep the current list while refreshing the same project, to avoid a flash.
+	if (loadedTasksProject !== project) loadedProjectTasks.value = [];
+	loadedTasksProject = project;
+	if (usesProjectStore.value || !project || !realWindow?.frappe?.xcall) return;
 	try {
 		const data = await realWindow.frappe.xcall(
 			"erpnext_projekt_hub.api.project_hub.get_project_tasks",
 			{ project, apply_default_status_filter: 0 }
 		);
-		if (props.task.project === project) loadedProjectTasks.value = data?.tasks || [];
+		if (requestId === projectTasksRequest) loadedProjectTasks.value = data?.tasks || [];
 	} catch (error) {
 		console.error("Failed to load project tasks:", error);
 	}
 }
 
-watch(() => [props.task.project, usesProjectStore.value], loadProjectTasks, { immediate: true });
+// Reloaded on every task switch too: edits made in this panel (e.g. completing
+// a subtask) only reach the project store, not this snapshot.
+watch(() => [props.task.name, props.task.project, usesProjectStore.value], loadProjectTasks, {
+	immediate: true,
+});
 
 // Parent set by attach/detach in this panel, until the caller's task catches up.
 // undefined: follow props.task; null: detached; { name, subject }: attached.
