@@ -61,6 +61,12 @@ const props = defineProps({
 		type: Object,
 		required: true,
 	},
+	// Opens another task in the panel. Hosts that do not show the project
+	// store's selection (My Tasks) pass their own; otherwise the project store is used.
+	selectTask: {
+		type: Function,
+		default: null,
+	},
 });
 
 const ATTACHMENT_TYPE = "application/x-projekt-hub-attachment";
@@ -344,7 +350,7 @@ const currentMilestoneName = computed(() => {
 });
 
 const directSubtasks = computed(() => {
-	return store.tasks
+	return projectTasks.value
 		.filter((item) => item.parent_task === props.task.name)
 		.sort((a, b) => (a.idx || 0) - (b.idx || 0));
 });
@@ -1225,22 +1231,31 @@ const projectTasks = computed(() =>
 	usesProjectStore.value ? store.tasks : loadedProjectTasks.value
 );
 
+let loadedTasksProject = null;
+let projectTasksRequest = 0;
 async function loadProjectTasks() {
-	loadedProjectTasks.value = [];
-	if (usesProjectStore.value || !props.task.project || !realWindow?.frappe?.xcall) return;
+	const requestId = ++projectTasksRequest;
 	const project = props.task.project;
+	// Keep the current list while refreshing the same project, to avoid a flash.
+	if (loadedTasksProject !== project) loadedProjectTasks.value = [];
+	loadedTasksProject = project;
+	if (usesProjectStore.value || !project || !realWindow?.frappe?.xcall) return;
 	try {
 		const data = await realWindow.frappe.xcall(
 			"erpnext_projekt_hub.api.project_hub.get_project_tasks",
-			{ project }
+			{ project, apply_default_status_filter: 0 }
 		);
-		if (props.task.project === project) loadedProjectTasks.value = data?.tasks || [];
+		if (requestId === projectTasksRequest) loadedProjectTasks.value = data?.tasks || [];
 	} catch (error) {
 		console.error("Failed to load project tasks:", error);
 	}
 }
 
-watch(() => [props.task.project, usesProjectStore.value], loadProjectTasks, { immediate: true });
+// Reloaded on every task switch too: edits made in this panel (e.g. completing
+// a subtask) only reach the project store, not this snapshot.
+watch(() => [props.task.name, props.task.project, usesProjectStore.value], loadProjectTasks, {
+	immediate: true,
+});
 
 // Parent set by attach/detach in this panel, until the caller's task catches up.
 // undefined: follow props.task; null: detached; { name, subject }: attached.
@@ -1372,16 +1387,40 @@ async function unlinkFromParent() {
 	}
 }
 
-async function navigateToParent() {
-	const parentName = parentTaskInfo.value?.name;
-	if (!parentName) return;
-	const found = usesProjectStore.value && store.tasks.find((t) => t.name === parentName);
-	if (found) {
-		store.selectTask(found);
-	} else {
-		const detail = await store.fetchTaskDetail(parentName);
-		if (detail) store.selectTask(detail);
+// Opens another task (parent or subtask) in this panel. A pending load is
+// dropped when a newer one starts, the shown task changes or the panel closes,
+// so a late response cannot reopen the panel or override a newer choice.
+let navigationRequest = 0;
+watch(
+	() => props.task.name,
+	() => {
+		navigationRequest++;
 	}
+);
+onUnmounted(() => {
+	navigationRequest++;
+});
+
+async function openTaskByName(taskName) {
+	if (!taskName) return;
+	const requestId = ++navigationRequest;
+	const select = props.selectTask || store.selectTask;
+	const found = usesProjectStore.value && store.tasks.find((t) => t.name === taskName);
+	if (found) {
+		select(found);
+		return;
+	}
+	try {
+		const detail = await store.fetchTaskDetail(taskName);
+		if (detail && requestId === navigationRequest) select(detail);
+	} catch (error) {
+		if (requestId !== navigationRequest) return;
+		realWindow?.frappe?.show_alert?.({ message: translate("Could not open task"), indicator: "red" });
+	}
+}
+
+function navigateToParent() {
+	return openTaskByName(parentTaskInfo.value?.name);
 }
 
 function openTimesheetInDesk(log) {
@@ -1492,6 +1531,9 @@ async function deleteSubtask(childName) {
 	if (!confirm(translate("Are you sure you want to delete this subtask?"))) return;
 	try {
 		await store.deleteTask(childName);
+		if (!usesProjectStore.value) {
+			loadedProjectTasks.value = loadedProjectTasks.value.filter((t) => t.name !== childName);
+		}
 		if (realWindow?.frappe) {
 			realWindow.frappe.show_alert({ message: translate("Subtask deleted"), indicator: "green" });
 		}
@@ -1539,6 +1581,11 @@ function formatDateTime(dateStr) {
 
 async function handleSubtaskCreated() {
 	showSubtaskInput.value = false;
+	if (!usesProjectStore.value) {
+		// Opened outside the project view: reload this project's tasks only.
+		await loadProjectTasks();
+		return;
+	}
 	// Refresh tasks and re-select current task to update children
 	await store.fetchTasks(props.task.project);
 	// Find updated task in store and re-select it
@@ -2611,7 +2658,7 @@ async function deleteAttachment(fileName) {
 										v-for="child in directSubtasks"
 										:key="child.name"
 										class="group flex items-start gap-3 rounded-xl border border-gray-100 bg-gray-50 px-3 py-3 cursor-pointer hover:border-blue-200 hover:bg-blue-50 transition-colors"
-										@click="store.selectTask(child)"
+										@click="openTaskByName(child.name)"
 									>
 										<component
 											:is="child.status === 'Completed' ? CheckCircle2 : Circle"
