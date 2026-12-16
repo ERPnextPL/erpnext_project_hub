@@ -459,6 +459,7 @@ useTaskDeepLink({
 					<div class="absolute inset-0 bg-black/20" @click="handleDetailPanelClose"></div>
 					<TaskDetailPanel
 						:task="store.selectedTask"
+						:select-task="store.selectTask"
 						@close="handleDetailPanelClose"
 						class="relative z-10"
 					/>
