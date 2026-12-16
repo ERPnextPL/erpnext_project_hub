@@ -161,6 +161,11 @@ const viewedUserLabel = computed(() => {
 });
 
 async function changeViewUser(user) {
+	// The bulk selection belongs to the previous employee's list: drop it so a
+	// bulk edit cannot touch tasks that are no longer shown.
+	selectedTaskNames.value = [];
+	lastSelectedTaskName.value = null;
+	showBulkEdit.value = false;
 	const query = { ...(route.query || {}) };
 	delete query.task;
 	if (user && user !== store.sessionUser) {
@@ -516,6 +521,7 @@ useTaskDeepLink({
 					<div class="absolute inset-0 bg-black/20" @click="handleDetailPanelClose"></div>
 					<TaskDetailPanel
 						:task="store.selectedTask"
+						:select-task="store.selectTask"
 						@close="handleDetailPanelClose"
 						class="relative z-10"
 					/>

@@ -18,17 +18,19 @@ jobs:
       fail-fast: false
     name: Server
 
+    # Service images come from Google's Docker Hub mirror: anonymous pulls from
+    # Docker Hub on shared runners fail with 429 Too Many Requests.
     services:
       redis-cache:
-        image: redis:alpine
+        image: mirror.gcr.io/library/redis:alpine
         ports:
           - 13000:6379
       redis-queue:
-        image: redis:alpine
+        image: mirror.gcr.io/library/redis:alpine
         ports:
           - 11000:6379
       mariadb:
-        image: mariadb:10.6
+        image: mirror.gcr.io/library/mariadb:10.6
         env:
           MYSQL_ROOT_PASSWORD: root
         ports:
