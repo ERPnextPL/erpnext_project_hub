@@ -46,12 +46,15 @@ export const useTimesheetApprovalStore = defineStore("timesheetApproval", () => 
 	const counts = ref({ pending: 0, rejected: 0 });
 	const loading = ref(false);
 	const error = ref("");
+	let requestVersion = 0;
 
 	async function fetchQueue(filters = {}) {
+		const version = ++requestVersion;
 		loading.value = true;
 		error.value = "";
 		try {
 			const data = await apiCall("erpnext_projekt_hub.api.project_hub.get_timesheets_to_approve", filters);
+			if (version !== requestVersion) return;
 			items.value = data?.items || [];
 			projects.value = data?.projects || [];
 			employees.value = data?.employees || [];
@@ -60,9 +63,10 @@ export const useTimesheetApprovalStore = defineStore("timesheetApproval", () => 
 			hasMore.value = Boolean(data?.has_more);
 			counts.value = { pending: 0, rejected: 0, ...(data?.counts || {}) };
 		} catch (err) {
+			if (version !== requestVersion) return;
 			error.value = err.message || translate("Failed to load approval queue");
 		} finally {
-			loading.value = false;
+			if (version === requestVersion) loading.value = false;
 		}
 	}
 
