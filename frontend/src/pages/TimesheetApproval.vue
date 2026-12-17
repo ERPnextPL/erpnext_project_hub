@@ -116,9 +116,11 @@ function daysSince(value) {
 	return Math.max(days, 0);
 }
 
-function resetFilters() {
+async function resetFilters() {
 	skipAutomaticFilterRefresh = true;
 	Object.assign(filters, { search: "", project: "", employee: "", start_date: "", end_date: "" });
+	// Let the queued watcher observe the reset without starting its own request.
+	await nextTick();
 	skipAutomaticFilterRefresh = false;
 	return refresh();
 }
