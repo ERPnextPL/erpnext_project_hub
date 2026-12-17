@@ -33,6 +33,7 @@ const rejectError = ref("");
 const actionLoading = ref(false);
 // whether the list on screen is narrowed by filters (typed ones count once applied)
 const filtered = ref(false);
+let skipAutomaticFilterRefresh = false;
 // "pending": hours to decide on; "rejected": what was sent back, read-only
 const tab = ref("pending");
 const isRejected = computed(() => tab.value === "rejected");
@@ -96,6 +97,13 @@ function refresh() {
 	return store.fetchQueue({ ...filters, state: tab.value });
 }
 
+watch(
+	() => [filters.project, filters.employee, filters.start_date, filters.end_date],
+	() => {
+		if (!skipAutomaticFilterRefresh) refresh();
+	}
+);
+
 function switchTab(name) {
 	if (tab.value === name) return;
 	tab.value = name;
@@ -109,7 +117,9 @@ function daysSince(value) {
 }
 
 function resetFilters() {
+	skipAutomaticFilterRefresh = true;
 	Object.assign(filters, { search: "", project: "", employee: "", start_date: "", end_date: "" });
+	skipAutomaticFilterRefresh = false;
 	return refresh();
 }
 
@@ -359,30 +369,41 @@ onBeforeUnmount(() => window.removeEventListener("keydown", closeOnEscape));
 			</div>
 
 			<section class="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-				<div class="mb-3 flex items-center gap-2 text-sm font-semibold text-slate-800">
+				<div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+					<div class="flex items-center gap-2 text-sm font-semibold text-slate-800">
 					<Filter class="h-4 w-4 text-slate-500" />
 					{{ translate("Find timesheets") }}
+					</div>
+					<span v-if="store.loading" class="text-xs font-medium text-orange-600">{{ translate("Updating results...") }}</span>
+					<span v-else class="text-xs text-slate-500">{{ translate("Filters update automatically") }}</span>
 				</div>
 				<div class="grid gap-3 md:grid-cols-5">
 					<label class="relative md:col-span-2">
+						<span class="sr-only">{{ translate("Search employee, project or task") }}</span>
 						<Search class="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
 						<input v-model="filters.search" class="hub-input !pl-9" :placeholder="translate('Search employee, project or task')" @keyup.enter="refresh" />
 					</label>
-					<select v-model="filters.project" class="hub-input">
+					<label class="filter-field">
+						<span>{{ translate("Project") }}</span>
+						<select v-model="filters.project" class="hub-input">
 						<option value="">{{ translate("All projects") }}</option>
 						<option v-for="project in store.projects" :key="project.name" :value="project.name">{{ project.label }}</option>
-					</select>
-					<select v-model="filters.employee" class="hub-input">
+						</select>
+					</label>
+					<label class="filter-field">
+						<span>{{ translate("Employee") }}</span>
+						<select v-model="filters.employee" class="hub-input">
 						<option value="">{{ translate("All employees") }}</option>
 						<option v-for="employee in store.employees" :key="employee.name" :value="employee.name">{{ employee.label }}</option>
-					</select>
-					<div class="flex gap-2">
-						<input v-model="filters.start_date" type="date" class="hub-input min-w-0" :title="translate('From date')" />
-						<input v-model="filters.end_date" type="date" class="hub-input min-w-0" :title="translate('To date')" />
+						</select>
+					</label>
+					<div class="grid grid-cols-2 gap-2">
+						<label class="filter-field"><span>{{ translate("From") }}</span><input v-model="filters.start_date" type="date" class="hub-input min-w-0" :title="translate('From date')" /></label>
+						<label class="filter-field"><span>{{ translate("To") }}</span><input v-model="filters.end_date" type="date" class="hub-input min-w-0" :title="translate('To date')" /></label>
 					</div>
 				</div>
-				<div class="mt-3 flex flex-wrap gap-2">
-					<button type="button" class="hub-button-primary" @click="refresh">{{ translate("Apply filters") }}</button>
+				<div class="mt-3 flex flex-wrap items-center justify-between gap-2">
+					<p class="text-xs text-slate-500">{{ translate("Press Enter to search by text") }}</p>
 					<button type="button" class="hub-button-secondary" @click="resetFilters">{{ translate("Reset filters") }}</button>
 				</div>
 			</section>
@@ -523,6 +544,10 @@ onBeforeUnmount(() => window.removeEventListener("keydown", closeOnEscape));
 <style scoped>
 .hub-input {
 	@apply w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 outline-none transition focus:border-orange-500 focus:ring-2 focus:ring-orange-100;
+}
+
+.filter-field {
+	@apply flex min-w-0 flex-col gap-1 text-xs font-medium text-slate-600;
 }
 
 /* Visible frame in light and dark; checked boxes take the orange accent. */
