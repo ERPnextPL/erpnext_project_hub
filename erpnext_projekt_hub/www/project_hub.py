@@ -68,6 +68,19 @@ def get_plugins() -> list[dict]:
 	return plugins
 
 
+def get_messages() -> dict:
+	"""Return the translations of the Hub and of the apps that add tabs to it.
+
+	Scoped to these apps, not the site-wide dictionary (get_messages_for_boot), which
+	would drag in every installed app's strings. The Hub comes last, so it wins.
+	"""
+	# A plugin's bundle path starts with the name of its app, see get_plugins().
+	plugin_apps = [
+		plugin["js"].split("/")[0] for plugin in frappe.get_hooks("projekt_hub_plugins") if plugin.get("js")
+	]
+	return get_translations_from_apps(frappe.local.lang, apps=[*plugin_apps, "erpnext_projekt_hub"])
+
+
 def get_context(context):
 	"""Set up context for the project hub page."""
 	if frappe.session.user == "Guest":
@@ -83,9 +96,7 @@ def get_context(context):
 	# Pass CSRF token and boot data to template
 	context.csrf_token = frappe.session.csrf_token
 	context.boot = get_boot_data()
-	# Scoped to this app's own translations file, not the site-wide dictionary
-	# (get_messages_for_boot), which would drag in every installed app's strings.
-	context.boot["messages"] = get_translations_from_apps(frappe.local.lang, apps=["erpnext_projekt_hub"])
+	context.boot["messages"] = get_messages()
 	context.boot["projekt_hub_plugins"] = get_plugins()
 	# Exposed as frappe.user_roles by project-hub.html, as desk does from its own boot.
 	context.boot["user_roles"] = frappe.get_roles()

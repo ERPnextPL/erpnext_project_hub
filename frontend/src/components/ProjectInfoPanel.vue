@@ -167,7 +167,7 @@ async function saveNotes() {
 			class="px-4 sm:px-6 py-3 flex items-center justify-between cursor-pointer hover:bg-gray-50"
 			@click="toggleExpand"
 		>
-			<div class="flex items-center gap-2 min-w-0">
+			<div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
 				<h3 class="text-sm font-semibold text-gray-700">
 					{{ translate("Project Information") }}
 				</h3>
@@ -179,6 +179,19 @@ async function saveNotes() {
 					<ExternalLink class="w-3.5 h-3.5" />
 					{{ translate("Open in Desk") }}
 				</button>
+				<div
+					class="flex min-w-0 items-center gap-1.5 text-sm sm:ml-3"
+					:title="project.project_manager || null"
+				>
+					<User class="w-4 h-4 text-gray-600 flex-shrink-0" />
+					<span class="flex-shrink-0 text-gray-700">{{ translate("Project Manager") }}:</span>
+					<span
+						class="truncate font-medium"
+						:class="project.project_manager_name ? 'text-gray-900' : 'text-gray-600'"
+					>
+						{{ project.project_manager_name || translate("Not assigned") }}
+					</span>
+				</div>
 			</div>
 			<button
 				type="button"

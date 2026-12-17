@@ -13,6 +13,7 @@ from frappe.utils import cint, cstr, flt, getdate, today
 from erpnext_projekt_hub import request_queue, timesheet_approval
 from erpnext_projekt_hub.access import (
 	PROJEKT_HUB_ROLE,
+	can_plan_for_others,
 	get_projekt_hub_user_names,
 	require_project_hub_access,
 )
@@ -700,6 +701,20 @@ def apply_change_request_action(name: str, action: str):
 
 
 @frappe.whitelist(methods=["POST"])
+def take_customer_request(name: str):
+	"""Deprecated: use request_queue.take_for_analysis. Kept for external callers."""
+	require_project_hub_access()
+	return request_queue.take_for_analysis("Customer Request", name)
+
+
+@frappe.whitelist(methods=["POST"])
+def release_customer_request(name: str):
+	"""Deprecated: use request_queue.release_analysis. Kept for external callers."""
+	require_project_hub_access()
+	return request_queue.release_analysis("Customer Request", name)
+
+
+@frappe.whitelist(methods=["POST"])
 def create_change_request_from_customer_request(name: str):
 	"""Create the Change Request of an accepted Customer Request."""
 	require_project_hub_access()
@@ -1031,6 +1046,7 @@ def get_project_tasks(
 			customer_primary_contact = cdata.get("customer_primary_contact")
 
 	customer_contact = _get_customer_contact(customer_primary_contact)
+	project_manager = project_doc.get("project_manager")
 
 	task_counts = frappe.db.sql(
 		"""
@@ -1058,6 +1074,9 @@ def get_project_tasks(
 			"customer_name": customer_name,
 			"customer_image": customer_image,
 			**customer_contact,
+			"project_manager": project_manager,
+			# get_fullname() of an empty value is the signed-in user
+			"project_manager_name": frappe.utils.get_fullname(project_manager) if project_manager else None,
 			"documentation_url": getattr(project_doc, "documentation_url", None),
 			"notes": getattr(project_doc, "notes", None),
 			"total_hours": total_hours[0].get("total_hours", 0) if total_hours else 0,
@@ -3168,6 +3187,28 @@ def get_milestone_statuses():
 # =============================================================================
 
 
+def _resolve_task_owner(user: str | None) -> str:
+	"""Return whose tasks the My Tasks view lists.
+
+	Everybody sees their own tasks; only managers may look at another user's.
+	"""
+	session_user = frappe.session.user
+	if not user or user == session_user:
+		return session_user
+	if not can_plan_for_others():
+		frappe.throw(_("You can only view your own tasks"), frappe.PermissionError)
+	if user not in get_projekt_hub_user_names():
+		frappe.throw(_("User {0} is not a Projekt HUB user").format(user), frappe.ValidationError)
+	return user
+
+
+@frappe.whitelist()
+def get_task_viewer_context():
+	"""Tell the My Tasks page whether the session user may browse other users' tasks."""
+	require_project_hub_access()
+	return {"user": frappe.session.user, "can_view_others": can_plan_for_others()}
+
+
 @frappe.whitelist()
 def get_my_tasks(
 	status: str | None = None,
@@ -3179,9 +3220,13 @@ def get_my_tasks(
 	sort_order: str = "asc",
 	limit: int = 100,
 	offset: int = 0,
+	user: str | None = None,
 ):
 	"""
 	Get all tasks assigned to the current user across all projects.
+
+	Managers (see access.can_plan_for_others) may pass ``user`` to list the tasks
+	assigned to another Projekt HUB user instead.
 
 	Args:
 		status: Filter by status (comma-separated for multiple)
@@ -3198,7 +3243,7 @@ def get_my_tasks(
 		List of tasks with project info
 	"""
 	require_project_hub_access()
-	user = frappe.session.user
+	user = _resolve_task_owner(user)
 
 	# Build filters
 	filters = []
@@ -3369,13 +3414,13 @@ def get_my_tasks(
 
 
 @frappe.whitelist()
-def get_my_tasks_projects():
+def get_my_tasks_projects(user: str | None = None):
 	"""
-	Get list of projects where current user has assigned tasks.
+	Get list of projects where current user (or, for managers, ``user``) has assigned tasks.
 	Used for project filter dropdown.
 	"""
 	require_project_hub_access()
-	user = frappe.session.user
+	user = _resolve_task_owner(user)
 
 	projects = frappe.db.sql(
 		"""
